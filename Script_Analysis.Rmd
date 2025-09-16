@@ -1,0 +1,2313 @@
+
+```{r setup, include=FALSE}
+knitr::opts_chunk$set(echo = TRUE)
+```
+
+# Data import
+
+```{r}
+library(readr)
+library(ggplot2)
+library(dplyr)
+library(tidyr)
+library(purrr)
+library(stringr)
+
+text_demo = read_csv('APGS_text_demo_TEST_Online_Aug2024_31May2025.csv', col_names = T, show_col_types = FALSE)
+
+
+text_demo_fail <- text_demo %>% filter(QC == 'no') 
+text_demo <- text_demo %>% filter(QC == 'yes')
+
+dim(text_demo)
+dim(text_demo_fail)
+```
+
+## Relevel $ new var
+```{r relevel $ new var}
+text_demo <- text_demo %>%
+  mutate(
+    sex_pd  = factor(sex_pd, levels = c('Female_Control', 'Female_Case', 'Male_Control', 'Male_Case')),
+
+    Task = factor(Task, levels = c('READ', 'PICT', 'MONO')),
+
+    EOPD = case_when(
+      !is.na(AgeofOnset) & AgeofOnset < 50 ~ 'Yes',
+      !is.na(AgeofOnset) & AgeofOnset >= 50 ~ 'No',
+      .default = NA
+    )
+  )
+
+table(text_demo$EOPD)
+```
+
+
+
+       
+```{r Normality}
+for (col in c(colnames(text_demo)[9:36], colnames(text_demo)[41:85]) ) {
+  hist(text_demo[[col]], xlab = col)
+}
+```
+
+
+# One-Way ANOVA
+
+```{r ANOVA}
+y_norm <- c(
+  "speech_rate", 
+  "vocab_p_stanza", "noun_mods_ratio_stanza","verb_mods_ratio_stanza", "subor_clauses_p_stanza",
+  "PRON_ratio_stanza", "VERB_ratio_stanza"
+)
+
+run_anova <- function(y, x, data) {
+  if (length(unique(data[[y]])) < 2) return(NULL)
+  
+  model <- aov(as.formula(paste(y, "~", x)), data = data)
+  anova_tidy <- broom::tidy(model)
+  
+  tukey_tidy <- tryCatch({
+    broom::tidy(TukeyHSD(model)) %>%
+      mutate(across(where(is.numeric), round, 3))
+  }, error = function(e) NULL)
+
+  if (!is.null(tukey_tidy)) {
+    tukey_tidy %>%
+      mutate(Outcome = y, test_type = "ANOVA") %>%
+      bind_cols(anova_tidy[rep(1, nrow(.)), c("statistic", "p.value")])
+  } else {
+    anova_tidy %>%
+      mutate(Outcome = y, Comparison = NA_character_, test_type = "ANOVA")
+  }
+}
+
+
+
+run_tests <- function(data, y_vars, group_vars, test_fun) {
+  all_results <- list()
+  
+  for (x in group_vars) {
+    for (task in unique(data$Task)) {
+      task_data <- subset(data, Task == task)
+      if (nrow(task_data) == 0) next
+      
+      for (y in y_vars) {
+        result <- test_fun(y, x, task_data)
+        if (!is.null(result)) {
+          result$Task <- task
+          all_results[[length(all_results) + 1]] <- result
+        }
+      }
+    }
+  }
+  
+  bind_rows(all_results) %>% rename(Contrast = contrast, Subgroup = term, 
+                                    tukey_estimate = estimate, CI_low = conf.low, CI_up =	conf.high, tukey_p = adj.p.value, 
+                                    anova_statistic = statistic, anova_p = p.value) %>%
+    select(c(Task, Outcome, Subgroup, Contrast, tukey_estimate, CI_low, CI_up, tukey_p, anova_statistic, anova_p, test_type))
+}
+anova_results <- run_tests(text_demo, y_norm, c("sex_pd"), run_anova)
+
+readr::write_csv(anova_results, "APGS_May2025_anova.csv")
+```
+
+
+#Kruskal-Wallis Test
+
+```{r Kruskal}
+library(FSA)
+
+y_nnorm <- c(
+  "wer", 'word_n',
+  "con_density_stanza", 'n_tunits_stanza', "mlt_stanza", 
+  "NOUN_ratio_stanza", "NOUN_to_PRON_ratio_stanza",
+  "AUX_ratio_stanza", "VERB_to_AUX_ratio_stanza",
+  "ADJ_ratio_stanza", "ADV_ratio_stanza",
+  "INTJ_ratio_stanza"
+)
+
+run_kruskal <- function(y, x, data) {
+  if (length(unique(data[[y]])) < 2) return(NULL)
+
+  formula <- as.formula(paste(y, "~", x))
+  kruskal <- tryCatch(kruskal.test(formula, data = data), error = function(e) NULL)
+  if (is.null(kruskal)) return(NULL)
+
+  dunn <- tryCatch({
+    FSA::dunnTest(formula, data = data, method = "bonferroni")$res %>%
+      rename(Contrast = Comparison, Dunn_Z = Z, Dunn_p_value = P.adj) %>%
+      mutate(across(where(is.numeric), round, 3))
+  }, error = function(e) NULL)
+
+  kruskal_df <- tibble(
+    KWstatistic = round(kruskal$statistic, 3),
+    KWp_value = kruskal$p.value
+  )
+
+  if (!is.null(dunn)) {
+    dunn %>%
+      mutate(Outcome = y, Subgroup = x, test_type = "Kruskal") %>%
+      bind_cols(kruskal_df[rep(1, nrow(.)), ]) 
+  } else {
+    kruskal_df %>%
+      mutate(Outcome = y, Subgroup = x, Contrast = NA, Dunn_Z = NA, Dunn_p_value = NA, test_type = "Kruskal") 
+  }
+}
+
+
+run_tests <- function(data, y_vars, group_vars, test_fun) {
+  all_results <- list()
+  
+  for (x in group_vars) {
+    for (task in unique(data$Task)) {
+      task_data <- subset(data, Task == task)
+      if (nrow(task_data) == 0) next
+      
+      for (y in y_vars) {
+        result <- test_fun(y, x, task_data)
+        if (!is.null(result)) {
+          result$Task <- task
+          all_results[[length(all_results) + 1]] <- result
+        }
+      }
+    }
+  }
+  
+  bind_rows(all_results) %>% select(c(Task, Outcome, Subgroup, Contrast, Dunn_Z, Dunn_p_value, KWstatistic, KWp_value, test_type))
+}
+kruskal_results <- run_tests(text_demo, y_nnorm, c("sex_pd"), run_kruskal)
+
+readr::write_csv(kruskal_results, "APGS_May2025_kruskal.csv")
+```
+
+## Filter results
+```{r pairs_of_interest}
+pairs_of_interest <- c(
+  "Female_Case-Female_Control", "Female_Control-Female_Case",
+  "Male_Case-Male_Control", "Male_Control-Male_Case",
+
+  "Female_Control-Male_Control", "Male_Control-Female_Control", 
+  "Male_Case-Female_Case", "Female_Case-Male_Case"
+)
+```
+
+```{r}
+anova_results <- read_csv('APGS_May2025_anova.csv', col_names = T)
+head(anova_results)
+
+kruskal_results <- read_csv('APGS_May2025_kruskal.csv', col_names = T)
+head(kruskal_results)
+```
+
+```{r anova_kruskal_results_table}
+
+all_tests <- bind_rows(
+  anova_results %>%
+  filter(Contrast %in% pairs_of_interest) 
+  %>% select(- c(CI_low,	CI_up)) %>%
+      rename(pairwise_estimate = tukey_estimate,
+             pairwise_p = tukey_p,
+             global_estimate = anova_statistic,
+             global_p = anova_p), 
+  kruskal_results %>%
+  mutate(Contrast = gsub(" *- *", "-", Contrast)) %>%
+  filter(Contrast %in% pairs_of_interest) %>% 
+      rename(pairwise_estimate = Dunn_Z,
+             pairwise_p = Dunn_p_value,
+             global_estimate = KWstatistic,
+             global_p = KWp_value) 
+  )
+dim(all_tests)
+```
+
+## FDR
+
+```{r fdr}
+# Get unique omnibus p-values to adjust
+unique_tests <- all_tests %>% 
+  select(c(Task,	Outcome,	Subgroup, test_type, global_p)) %>%
+      rename(omnibus_p = global_p) %>%
+  distinct(Task, Outcome,	Subgroup, test_type, omnibus_p) %>%
+  mutate(FDR = p.adjust(omnibus_p, method = "fdr"))
+dim(unique_tests)
+
+all_tests <- all_tests %>%
+  left_join(unique_tests, by = c("Task", "Outcome", "Subgroup", "test_type")) %>% 
+  select(-omnibus_p) %>% 
+  mutate(across(where(is.numeric), round, 3),
+         Signif = case_when(
+            FDR < 0.001 ~ "***",
+            FDR < 0.01  ~ "**",
+            FDR < 0.05  ~ "*",
+            TRUE ~ "ns")) 
+
+
+dim(all_tests)
+head(all_tests)
+
+write_csv(all_tests, "APGS_May2025_filtered_anova_kruskal.csv")
+
+all_tests %>%
+  filter(global_p < 0.05) %>%
+  dim()
+
+all_tests %>%
+  filter(global_p < 0.05) %>%
+  distinct(Outcome)
+```
+
+
+# Linear regression
+
+## pd
+
+```{r}
+y_norm <- c(
+  "speech_rate", 
+  "vocab_p_stanza", "noun_mods_ratio_stanza","verb_mods_ratio_stanza", "subor_clauses_p_stanza",
+  "PRON_ratio_stanza", "VERB_ratio_stanza"
+)
+y_nnorm <- c(
+  "wer", 'word_n',
+  "con_density_stanza", 'n_tunits_stanza', "mlt_stanza", 
+  "NOUN_ratio_stanza", "NOUN_to_PRON_ratio_stanza",
+  "AUX_ratio_stanza", "VERB_to_AUX_ratio_stanza",
+  "ADJ_ratio_stanza", "ADV_ratio_stanza",
+  "INTJ_ratio_stanza"
+)
+
+covariates_list <- list(
+  cov0 = c("Q1"),
+  cov1 = c("Q1", "Age_updated", "Sex2"),
+  cov2 = c("Q1", "Age_updated", "Sex2", "Language_multi", "Education_collapse")
+)
+
+response_vars <- c(y_norm, y_nnorm)
+
+run_model <- function(response, covariates, data, cov_set_name) {
+  if (!response %in% names(data) || all(is.na(data[[response]]))) return(NULL)
+  
+  formula_str <- if (response %in% y_norm) {
+    paste(response, "~", paste(covariates, collapse = " + "))
+  } else {
+    paste0("log(", response, " + 1e-3) ~ ", paste(covariates, collapse = " + "))
+  }
+  
+  model <- lm(as.formula(formula_str), data = data)
+  
+  broom::tidy(model) %>%
+    mutate(
+      Outcome = response,
+      covariate_set = cov_set_name
+    ) %>%
+    mutate(across(where(is.numeric) & !any_of("p.value"), ~ round(.x, 2)))
+}
+
+all_model_results <- list()
+task_levels <- unique(text_demo$Task)
+
+for (task in task_levels) {
+  task_data <- text_demo %>% 
+    mutate(Q1 = factor(ifelse(Q1==1, 'Case', 'Control'))) %>%
+    filter(Task == task)
+    
+  if (nrow(task_data) == 0) next
+  
+  # Relevel Q1 once, to "No" as reference
+  task_data$Q1 <- relevel(factor(task_data$Q1), ref = "Control")
+  
+  for (resp in response_vars) {
+    for (cov_set_name in names(covariates_list)) {
+      covariates <- covariates_list[[cov_set_name]]
+      
+      result <- run_model(resp, covariates, task_data, cov_set_name)
+      
+      if (!is.null(result)) {
+        result <- result %>%
+          mutate(Task = task)
+        
+        all_model_results[[paste(task, resp, cov_set_name, sep = "_")]] <- result
+      }
+    }
+  }
+}
+
+# Combine results
+final_results <- bind_rows(all_model_results) %>% 
+  relocate(Task, Outcome, covariate_set)  %>%
+  filter(!(Outcome == 'word_n' & Task == "READ"))
+
+final_results
+
+fdr <- final_results %>%
+   group_by(covariate_set) %>%
+   filter(term == 'Q1Case') %>%
+   mutate(FDR = p.adjust(p.value, method = "fdr"),
+          FDR = round(FDR, 3),
+          Signif = case_when(
+             FDR < 0.001 ~ "***",
+             FDR < 0.01  ~ "**",
+             FDR < 0.05  ~ "*",
+             TRUE ~ "ns"),
+          p.value = round(p.value, 3)) %>%
+   ungroup() %>%
+   select(c("Task", "Outcome", "covariate_set", "term", 'p.value', 'FDR', 'Signif'))
+
+final_regression_results <- final_results %>%
+   left_join(fdr, by = c("Task", "Outcome", "covariate_set", "term")) 
+
+final_regression_results
+
+write.csv(final_regression_results, "Stats_res/APGS_May2025_pd_lm.csv", row.names = FALSE)
+
+sig_outcomes <- final_regression_results %>% 
+   filter(Signif != 'ns') %>% 
+   distinct(Outcome)
+sig_outcomes
+```
+
+
+
+
+## sex_pd
+
+```{r}
+y_norm <- c(
+  "speech_rate", 
+  "vocab_p_stanza", "noun_mods_ratio_stanza","verb_mods_ratio_stanza", "subor_clauses_p_stanza",
+  "PRON_ratio_stanza", "VERB_ratio_stanza"
+)
+y_nnorm <- c(
+  "wer", 'word_n',
+  "con_density_stanza", 'n_tunits_stanza', "mlt_stanza", 
+  "NOUN_ratio_stanza", "NOUN_to_PRON_ratio_stanza",
+  "AUX_ratio_stanza", "VERB_to_AUX_ratio_stanza",
+  "ADJ_ratio_stanza", "ADV_ratio_stanza",
+  "INTJ_ratio_stanza"
+)
+
+covariates_list <- list(
+  cov0 = c("sex_pd"),
+  cov1 = c("sex_pd", "Age_updated"),
+  cov2 = c("sex_pd", "Age_updated", "Language_multi", "Education_collapse")
+)
+
+response_vars <- c(y_norm, y_nnorm)
+
+run_model <- function(response, covariates, data, ref_level, cov_set_name) {
+  if (!response %in% colnames(data) || all(is.na(data[[response]]))) return(NULL)
+
+  formula <- if (response %in% y_norm) {
+    as.formula(paste(response, "~", paste(covariates, collapse = " + ")))
+  } else {
+    as.formula(paste0("log(", response, " + 1e-3) ~ ", paste(covariates, collapse = " + ")))
+  }
+
+  model <- lm(formula, data = data)
+  
+  broom::tidy(model) %>%
+    mutate(
+      response = response,
+      ref_level = ref_level,
+      covariate_set = cov_set_name
+    ) %>%
+
+    mutate(across(where(is.numeric) & !any_of("p.value"), ~ round(.x, 2)))
+}
+
+
+
+reference_levels <- unique(text_demo$sex_pd)
+task_levels <- unique(text_demo$Task)
+
+all_model_results <- list()
+
+for (task in task_levels) {
+  task_data <- filter(text_demo, Task == task)
+  if (nrow(task_data) == 0) next
+
+  for (resp in response_vars) {
+    for (cov_set_name in names(covariates_list)) {
+      covariates <- covariates_list[[cov_set_name]]
+
+      for (ref in reference_levels) {
+        if (!(ref %in% task_data$sex_pd)) next
+
+        task_data$sex_pd <- relevel(factor(task_data$sex_pd), ref = ref)
+
+        result <- run_model(resp, covariates, task_data, ref, cov_set_name)
+        if (!is.null(result)) {
+          result$Task <- task
+          all_model_results[[paste(task, resp, ref, cov_set_name, sep = "_")]] <- result
+        }
+      }
+    }
+  }
+}
+
+final_results <- bind_rows(all_model_results) %>% relocate(Task, response, covariate_set, ref_level) %>%
+  filter(!(response == 'word_n' & Task == "READ"))
+dim(final_results)
+
+pairs_of_interest <- c(
+  "Female_Case-Female_Control", "Female_Control-Female_Case",
+  "Male_Case-Male_Control", "Male_Control-Male_Case",
+
+  "Female_Control-Male_Control", "Male_Control-Female_Control", 
+  "Male_Case-Female_Case", "Female_Case-Male_Case"
+)
+
+
+final_results <- final_results %>%
+  mutate(
+    term_group = gsub("sex_pd", "", term),
+    pair_id = pmap_chr(list(term_group, ref_level), ~ paste(sort(c(..1, ..2)), collapse = "_"))
+  ) %>%
+  distinct(Task, response, covariate_set, pair_id, .keep_all = TRUE) %>%  # Keep one version per pair
+  select(-c(term_group, pair_id)) %>%
+  filter(term %in% c(
+    'sex_pdMale_Control', 'sex_pdFemale_Case', 'sex_pdMale_Case', 'sex_pdFemale_Control'
+  )) %>%
+  mutate(term = sub("^sex_pd", "", term)) %>%
+  filter(paste(ref_level, term, sep = "-") %in% pairs_of_interest)
+
+dim(final_results)
+final_results
+
+fdr <- final_results %>%
+   group_by(covariate_set) %>%
+   mutate(FDR = p.adjust(p.value, method = "fdr"),
+          FDR = round(FDR, 3),
+          Signif = case_when(
+             FDR < 0.001 ~ "***",
+             FDR < 0.01  ~ "**",
+             FDR < 0.05  ~ "*",
+             TRUE ~ "ns")) %>%
+   ungroup() 
+
+lm_case_control <- final_results %>%
+   left_join(fdr %>% select(c("Task", "response", "covariate_set", 'ref_level', "term", 'FDR', 'Signif')),
+             by = c("Task", "response", "covariate_set", 'ref_level', "term")) %>%
+   mutate(p.value = round(p.value, 3))
+
+lm_case_control
+
+write.csv(lm_case_control, "Stats_res/APGS_May2025_sex_pd_lm.csv", row.names = FALSE)
+
+lm_case_control %>% 
+   filter(covariate_set == 'cov2' & Signif != 'ns') %>% 
+  select(-c(statistic, p.value))
+```
+
+
+
+
+# Logistic regression
+
+```{r}
+library(nnet)
+```
+
+
+## pd
+```{r}
+response_var <- "sentiment"  
+ref_group <- "neutral"   
+
+covariates_list <- list(
+  cov0 = c("Q1"),
+  cov1 = c("Q1", "Age_updated"),
+  cov2 = c("Q1", "Age_updated", "Language_multi", "Education_collapse")
+)
+
+reference_levels <- 'Control'
+
+task_levels <- unique(text_demo$Task)
+
+
+run_multinom_model <- function(response, covariates, data, ref_level, cov_set_name) {
+  data[[response]] <- factor(data[[response]], levels = levels(factor(data[[response]])))
+  data[[response]] <- relevel(data[[response]], ref = ref_level)
+  
+  formula <- as.formula(paste(response, "~", paste(covariates, collapse = " + ")))
+
+  model <- nnet::multinom(formula, data = data, trace = FALSE)
+
+  se <- tryCatch({
+    sqrt_diag <- sqrt(diag(vcov(model)))
+    replace(sqrt_diag, is.nan(sqrt_diag) | is.infinite(sqrt_diag), NA)
+  }, error = function(e) {
+    rep(NA, length(coef(model)))
+  })
+
+  broom::tidy(model) %>%
+    mutate(
+      covariate_set = cov_set_name,
+      ref_level = ref_level,
+      OR = round(exp(estimate), 2)
+    ) %>%
+    
+    mutate(across(where(is.numeric) & !any_of(c("p.value")), round, 2))
+}
+
+multinom_results <- list()
+
+for (task in task_levels) {
+  task_data <- filter(text_demo, Task == task) %>%
+    mutate(Q1 = factor(ifelse(Q1==1, 'Case', 'Control')))
+  
+  task_data$Q1 <- relevel(factor(task_data$Q1), ref = "Control")
+  
+  if (nrow(task_data) == 0) next
+
+  if (!(ref_group %in% unique(task_data[[response_var]]))) next
+
+  for (ref in reference_levels) {
+
+    for (cov_set_name in names(covariates_list)) {
+      covariates <- covariates_list[[cov_set_name]]
+
+      result <- run_multinom_model(
+        response = response_var,
+        covariates = covariates,
+        data = task_data,
+        ref_level = ref_group,
+        cov_set_name = cov_set_name
+      )
+
+      if (!is.null(result)) {
+        result <- result %>%
+          mutate(
+            Task = task,
+            ref_subgroup = ref,
+            covariate_set = cov_set_name
+          )
+        multinom_results[[paste(task, ref, cov_set_name, sep = "_")]] <- result
+      }
+    }
+  }
+}
+
+
+final_multinom_results <- bind_rows(multinom_results)  %>%
+  relocate(Task, y.level, covariate_set, ref_level,	ref_subgroup) %>%
+  relocate(OR,	.before = estimate)
+final_multinom_results
+
+
+
+fdr <- final_multinom_results %>%
+   group_by(covariate_set) %>%
+   filter(term == 'Q1Case') %>%
+   mutate(FDR = p.adjust(p.value, method = "fdr"),
+          FDR = round(FDR, 3),
+           Signif = case_when(
+             FDR < 0.001 ~ "***",
+             FDR < 0.01  ~ "**",
+             FDR < 0.05  ~ "*",
+             TRUE ~ "ns"),
+          p.value = round(p.value, 3)) %>%
+   ungroup() %>%
+   select(c("Task", "y.level", "covariate_set", "term", 'FDR', 'Signif', 'p.value'))
+
+final_multinom_results <- final_multinom_results %>%
+   left_join(fdr, by = c("Task", "y.level", "covariate_set", "term")) %>%
+   select(-ref_subgroup)
+
+final_multinom_results
+
+write.csv(final_multinom_results, "Stats_res/APGS_May2025_pd_multinom.csv", row.names = FALSE)
+
+final_multinom_results %>% 
+   filter(Signif != 'ns') %>% 
+   distinct(y.level)
+```
+
+## sex_pd
+
+```{r}
+response_var <- "sentiment"  
+ref_group <- "neutral"   
+
+covariates_list <- list(
+  cov0 = c("sex_pd"),
+  cov1 = c("sex_pd", "Age_updated"),
+  cov2 = c("sex_pd", "Age_updated", "Language_multi", "Education_collapse")
+)
+
+reference_levels <- unique(text_demo$sex_pd)
+
+task_levels <- c('PICT', 'MONO')
+
+
+run_multinom_model <- function(response, covariates, data, ref_level, cov_set_name) {
+  data[[response]] <- factor(data[[response]], levels = levels(factor(data[[response]])))
+  data[[response]] <- relevel(data[[response]], ref = ref_level)
+  
+  formula <- as.formula(paste(response, "~", paste(covariates, collapse = " + ")))
+
+  model <- nnet::multinom(formula, data = data, trace = FALSE)
+
+  se <- tryCatch({
+    sqrt_diag <- sqrt(diag(vcov(model)))
+    replace(sqrt_diag, is.nan(sqrt_diag) | is.infinite(sqrt_diag), NA)
+  }, error = function(e) {
+    rep(NA, length(coef(model)))
+  })
+
+  broom::tidy(model) %>%
+    mutate(
+      covariate_set = cov_set_name,
+      ref_level = ref_level,
+      OR = round(exp(estimate), 2),
+    ) %>%
+    
+    mutate(across(where(is.numeric) & !any_of(c("p.value")), round, 2))
+}
+
+multinom_results <- list()
+
+for (task in task_levels) {
+  task_data <- filter(text_demo, Task == task)
+  if (nrow(task_data) == 0) next
+
+  if (!(ref_group %in% unique(task_data[[response_var]]))) next
+
+  for (ref in reference_levels) {
+    if (!(ref %in% task_data$sex_pd)) next
+
+    task_data$sex_pd <- relevel(factor(task_data$sex_pd), ref = ref)
+
+    for (cov_set_name in names(covariates_list)) {
+      covariates <- covariates_list[[cov_set_name]]
+
+      result <- run_multinom_model(
+        response = response_var,
+        covariates = covariates,
+        data = task_data,
+        ref_level = ref_group,
+        cov_set_name = cov_set_name
+      )
+
+      if (!is.null(result)) {
+        result <- result %>%
+          mutate(
+            Task = task,
+            ref_subgroup = ref,
+            covariate_set = cov_set_name
+          )
+        multinom_results[[paste(task, ref, cov_set_name, sep = "_")]] <- result
+      }
+    }
+  }
+}
+
+
+final_multinom_results <- bind_rows(multinom_results)  %>%
+  relocate(Task, y.level, covariate_set, ref_level,	ref_subgroup) %>%
+  relocate(OR,	.before = estimate)
+final_multinom_results
+
+
+pairs_of_interest <- c(
+  "Female_Case-Female_Control", "Female_Control-Female_Case",
+  "Male_Case-Male_Control", "Male_Control-Male_Case",
+
+  "Female_Control-Male_Control", "Male_Control-Female_Control", 
+  "Male_Case-Female_Case", "Female_Case-Male_Case"
+)
+
+# Keep only one instance of each unique term + reference level Comparison, before doing FDR correction.
+final_multinom_results <- final_multinom_results %>%
+  mutate(
+    term_group = gsub("sex_pd", "", term),
+    pair_id = pmap_chr(list(term_group, ref_subgroup), ~ paste(sort(c(..1, ..2)), collapse = "_"))
+  ) %>%
+  distinct(Task, y.level, covariate_set, pair_id, .keep_all = TRUE) %>%  # Keep one version per pair
+  select(-c(term_group, pair_id)) %>%
+  filter(term %in% c(
+    'sex_pdMale_Control', 'sex_pdFemale_Case', 'sex_pdMale_Case', 'sex_pdFemale_Control'
+  )) %>%
+  mutate(term = sub("^sex_pd", "", term)) %>%
+  filter(paste(ref_subgroup, term, sep = "-") %in% pairs_of_interest)
+
+final_multinom_results
+
+fdr <- final_multinom_results %>%
+   group_by(covariate_set) %>%
+   mutate(FDR = p.adjust(p.value, method = "fdr"),
+          FDR = round(FDR, 3),
+          Signif = case_when(
+             FDR < 0.001 ~ "***",
+             FDR < 0.01  ~ "**",
+             FDR < 0.05  ~ "*",
+             TRUE ~ "ns")) %>%
+   ungroup() 
+
+multinom_case_control <- final_multinom_results %>%
+   left_join(fdr %>% select(c("Task", "y.level", "covariate_set", 'ref_level','ref_subgroup', "term", 'FDR', 'Signif')),
+             by = c("Task", "y.level", "covariate_set", 'ref_level','ref_subgroup', "term")) %>%
+   mutate(p.value = round(p.value, 3))
+
+multinom_case_control
+
+write.csv(multinom_case_control, "Stats_res/APGS_May2025_sex_pd_multinom.csv", row.names = FALSE)
+
+multinom_case_control %>% 
+   filter(covariate_set == 'cov2' & Signif != 'ns')
+```
+
+
+# Sub-anlaysis - Linguistic within PD
+
+```{r}
+cor.test(text_demo$diagnosis_yr, text_demo$wer, use = "complete.obs")$estimate
+cor.test(text_demo$diagnosis_yr, text_demo$wer, use = "complete.obs")$p.value
+summary(lm(wer~diagnosis_yr, data = text_demo))$coef
+
+
+print('In PD and non-PD:')  
+for (col in c("Q74", "cognition", "mood", "Q3", "Q230", "Q5", "narcolepsy", "insomnia", "chronic_pain")) {
+  print(col)  
+  print(table(text_demo[[col]], text_demo$Q1))
+}
+
+# Sleep_prob - Q196 Have you ever experienced sleep problems such as difficulty in falling asleep or staying asleep during the night; difficulty staying awake during daytime activities; experiencing intense, vivid or frightening dreams; talking or moving about in your sleep as if you are ‘acting out’ a dream; or unpleasant sensation in your legs (restless legs)?
+#Q242_1	Have you... - Experienced difficulties with your sleep?
+#Q242_2	Have you... - Had difficulties in falling asleep at night?
+#Q242_3	Have you... - Had difficulties in staying awake during the daytime?
+#Q242_4	Have you... - Experienced intense, vivid or frightening dreams?
+#Q242_5	Have you... - Experienced unpleasant sensations in your legs whilst trying to sleep?
+#Q244	Do you snore at night?
+# Q245	Has anyone noticed that your stop breathing during your sleep?
+
+print('In PD only:')  
+for (col in c('EOPD', "Levo_bin", "Sleep_prob", "Q242_1", "Q242_2", "Q242_3", "Q242_4", "Q242_5", "Q244", "Q245")) {
+  print(col)  
+  print(table(text_demo[[col]], text_demo$Q1))
+}
+```
+
+
+```{r}
+# library(ppcor)
+# pcor.test(text_demo$wer, text_demo$diagnosis_yr, text_demo[, c("Age_updated", "Sex2")])
+
+final_regression_results <- read_csv("Stats_res/APGS_May2025_pd_lm.csv", col_names = T, show_col_types = FALSE)
+
+sig_outcomes <- final_regression_results %>% 
+   filter(Signif != 'ns') %>% 
+   distinct(Outcome)
+(response_vars <- sig_outcomes$Outcome)
+
+base_covariates <- c("Age_updated", "Sex2", "Language_multi", "Education_collapse")
+
+run_models_with_covariate <- function(data, extra_covariate, extra_covariate_label, response_vars, y_norm) {
+  
+  all_model_results <- list()
+  task_levels <- unique(data$Task)
+  
+  covariates <- c(extra_covariate, base_covariates)
+  Clinical_factor <- extra_covariate  # for labeling
+  
+  for (task in task_levels) {
+    task_data <- filter(data, Task == task)
+    if (nrow(task_data) == 0) next
+    
+    for (response in response_vars) {
+      if (!response %in% names(task_data) || all(is.na(task_data[[response]]))) next
+      
+      formula_str <- if (response %in% y_norm) {
+        paste(response, "~", paste(covariates, collapse = " + "))
+      } else {
+        paste0("log(", response, " + 1e-3) ~ ", paste(covariates, collapse = " + "))
+      }
+      
+      model <- lm(as.formula(formula_str), data = task_data)
+      
+      result <- broom::tidy(model) %>%
+        mutate(
+          Outcome = response,
+          Clinical_factor = Clinical_factor,
+          Task = task
+        ) %>%
+        mutate(across(where(is.numeric) & !any_of("p.value"), ~ round(.x, 2)))
+      
+      all_model_results[[paste(task, response, Clinical_factor, sep = "_")]] <- result
+    }
+  }
+  
+  final_results <- bind_rows(all_model_results) %>%
+    relocate(Task, Outcome, Clinical_factor) %>%
+    filter(!(Outcome == 'word_n' & Task == "READ"))
+  
+  # Apply FDR correction for the extra covariate only
+  fdr <- final_results %>%
+    filter(term == extra_covariate_label) %>%
+    mutate(
+      FDR = p.adjust(p.value, method = "fdr"),
+      FDR = round(FDR, 3),
+          Signif = case_when(
+             FDR < 0.001 ~ "***",
+             FDR < 0.01  ~ "**",
+             FDR < 0.05  ~ "*",
+             TRUE ~ "ns"),
+      p.value = round(p.value, 3)
+    ) %>%
+    ungroup() %>%
+    select(Task, Outcome, Clinical_factor, term, FDR, Signif)
+  
+  final_regression_results <- final_results %>%
+    left_join(fdr, by = c("Task", "Outcome", "Clinical_factor", "term")) 
+  
+
+  return(final_regression_results)
+}
+
+
+clinical_covariates <- list(
+  onset_yr     = "Years since onset",
+  EOPD         = 'Early-onset PD',
+  diagnosis_yr = "Years since diagnosis",
+  Levo_bin     = "Levodopa status",
+  Q74          = "Major head trauma",
+  cognition    = "Cognition",
+  mood         = "Mood",
+  chronic_pain = "Pain",
+  Sleep        = "Sleep",
+  Q3           = "RBD",
+  Q230         = "Restless legs syndrome",
+  sleep_symp   = "Sleep symptoms"
+)
+
+label_map <- function(var) {
+  if (var %in% c('EOPD', "Levo_bin", "cognition", "mood", "Q3", "Sleep", "Q230", "Q74", "chronic_pain",
+                 "sleep_symp", "narcolepsy", "insomnia", "Q242_1", "Q242_2", "Q242_3", "Q242_4", "Q242_5", "Q244", "Q5", "Q245")) {
+    return(paste0(var, "Yes"))
+  } else {
+    return(var)
+  }
+}
+
+results_list <- imap(clinical_covariates, function(label, var) {
+  run_models_with_covariate(
+    data = text_demo %>% filter(Q1==1),
+    extra_covariate = var,
+    extra_covariate_label = label_map(var),
+    response_vars = response_vars,
+    y_norm = y_norm
+  ) %>%
+    filter(FDR < 0.05) %>%
+    mutate(Clinical_factor = label)
+})
+
+results_clinical_pd <- bind_rows(results_list) %>%
+  relocate(Clinical_factor, Task, Outcome)
+
+results_clinical_pd
+
+write.csv(results_clinical_pd, "Stats_res/APGS_May2025_pd_lm_clinical.csv", row.names = FALSE)
+```
+
+# Sub-anlaysis - Sentiment within PD
+
+```{r}
+base_covariates <- c("Age_updated", "Sex2", "Language_multi", "Education_collapse")
+
+run_models_with_covariate <- function(data, extra_covariate, extra_covariate_label) {
+  
+  all_model_results <- list()
+  task_levels <- c('PICT', 'MONO')
+  
+  covariates <- c(extra_covariate, base_covariates)
+  Clinical_factor <- extra_covariate_label  # for labeling
+  
+  for (task in task_levels) {
+    
+    task_data <- data %>%
+      filter(Task == task) %>%
+      mutate(sentiment = relevel(factor(sentiment), ref = "neutral"))
+    
+    if (nrow(task_data) == 0 || all(is.na(task_data$sentiment))) next
+    
+    formula_str <- paste("sentiment ~", paste(covariates, collapse = " + "))
+    
+    model <- nnet::multinom(as.formula(formula_str), data = task_data, trace = FALSE)
+    
+    result <- broom::tidy(model) %>%
+      mutate(
+        Clinical_factor = Clinical_factor,
+        Task = task,
+        OR = round(exp(estimate), 2)
+      ) %>%
+      mutate(across(where(is.numeric) & !any_of("p.value"), ~ round(.x, 2)))
+    
+    all_model_results[[task]] <- result
+  }
+  
+  final_results <- bind_rows(all_model_results) %>%
+    relocate(Clinical_factor, Task, y.level)
+  
+  fdr <- final_results %>%
+    filter(term == extra_covariate_label) %>%
+    mutate(
+      FDR = round(p.adjust(p.value, method = "fdr"), 3),
+      Signif = case_when(
+        FDR < 0.001 ~ "***",
+        FDR < 0.01  ~ "**",
+        FDR < 0.05  ~ "*",
+        TRUE        ~ "ns"
+      ),
+      p.value = round(p.value, 3)
+    ) %>%
+    ungroup() %>%
+    select(Task, y.level, Clinical_factor, term, FDR, Signif)
+  
+  final_regression_results <- final_results %>%
+    left_join(fdr, by = c("Task", "y.level", "Clinical_factor", "term"))
+  
+  return(final_regression_results)
+}
+
+clinical_covariates <- list(
+  onset_yr     = "Years since onset",
+  EOPD         = 'Early-onset PD',
+  diagnosis_yr = "Years since diagnosis",
+  Levo_bin     = "Levodopa status",
+  Q74          = "Major head trauma",
+  cognition    = "Cognition",
+  mood         = "Mood",
+  chronic_pain = "Pain",
+  Sleep        = "Sleep",
+  Q3           = "RBD",
+  Q230         = "Restless legs syndrome",
+  sleep_symp   = "Sleep symptoms"
+)
+
+label_map <- function(var) {
+  if (var %in% c('EOPD', "Levo_bin", "cognition", "mood", "Q3", "Sleep", "Q230", "Q74", "chronic_pain",
+                 "sleep_symp", "narcolepsy", "insomnia", "Q242_1", "Q242_2", "Q242_3", "Q242_4", "Q242_5", "Q244", "Q5", "Q245")) {
+    return(paste0(var, "Yes"))
+  } else {
+    return(var)
+  }
+}
+
+results_list <- imap(clinical_covariates, function(label, var) {
+  run_models_with_covariate(
+    data = text_demo %>% filter(Q1==1),
+    extra_covariate = var,
+    extra_covariate_label = label_map(var)
+  ) %>%
+    filter(FDR < 0.05) %>%
+    mutate(Clinical_factor = label)
+})
+
+results_clinical_pd <- bind_rows(results_list) %>%
+  relocate(Clinical_factor, Task)
+
+results_clinical_pd
+
+write.csv(results_clinical_pd, "Stats_res/APGS_May2025_pd_multinom_clinical.csv", row.names = FALSE)
+```
+
+
+# Sub-analysis - cor Matrix
+```{r}
+cols <- c(
+  "speech_rate", "n_tunits_stanza", "mlt_stanza", "subor_clauses_p_stanza", 
+  "word_n", "vocab_p_stanza", "con_density_stanza",
+  "NOUN_ratio_stanza","PRON_ratio_stanza", "NOUN_to_PRON_ratio_stanza",  "noun_mods_ratio_stanza",
+  "VERB_ratio_stanza", "AUX_ratio_stanza", "VERB_to_AUX_ratio_stanza", "verb_mods_ratio_stanza",
+  "ADJ_ratio_stanza", "ADV_ratio_stanza", "INTJ_ratio_stanza"
+)
+custom_labels <- c("Speech rate", "T-units count", "Mean length of t-unit", "Subordinate clauses ratio",
+                   "Word count",  "Type-token ratio", "Content density",
+                    "Noun ratio", "Pronoun ratio", "Noun-to-pronoun ratio", "Noun modifiers ratio",
+                    "Verb ratio", "Auxiliary verb ratio",  "Verb-to-auxiliary ratio", "Verb modifiers ratio",
+                    "Adjective ratio", "Adverb ratio", "Interjection ratio")
+
+
+cor_data <- text_demo %>%
+  filter(Task != "READ") %>%
+  select(all_of(cols))  %>%
+  na.omit()
+
+colnames(cor_data) <- custom_labels
+
+cor_matrix <- cor(cor_data, use = "complete.obs", method = "spearman")
+
+library(corrplot)
+pdf("correlation_plot.pdf", width = 10, height = 10)
+corrplot(cor_matrix, method = "circle", type = "upper", tl.cex = 0.9, tl.col = 'black')
+dev.off()
+
+corrplot(cor_matrix, method = "circle", type = "upper", tl.cex = 0.9, tl.col = 'black')
+
+pca_result <- prcomp(cor_data, center = TRUE, scale. = TRUE)
+
+round(pca_result$rotation[, 1:3], 2)  # Focus on PC1–PC3
+
+loadings_df <- as.data.frame(pca_result$rotation[, 1:2])
+loadings_df$Feature <- rownames(loadings_df)
+
+ggplot(loadings_df, aes(x = reorder(Feature, PC1), y = PC1)) +
+  geom_col() +
+  coord_flip() +
+  labs(title = "Loadings on PC1", y = "Loading", x = "")
+
+ggplot(loadings_df, aes(x = reorder(Feature, PC2), y = PC2)) +
+  geom_col() +
+  coord_flip() +
+  labs(title = "Loadings on PC2", y = "Loading", x = "")
+```
+
+```{r}
+dist_matrix <- as.dist(1 - abs(cor_matrix))
+
+hc <- hclust(dist_matrix, method = "ward.D2")
+
+plot(hc, main = "Hierarchical Clustering of Linguistic Features", xlab = "", sub = "")
+
+rect.hclust(hc, k = 4, border = "red")
+```
+
+
+# DIS - QoL
+```{r}
+library(readxl)
+DIS <- read_excel("APGS_DIS_data.xlsx") %>% 
+  filter(str_detect(TaskName, "Question "))
+dim(DIS)
+head(DIS)
+
+length(unique(text_demo$SubjectID))
+length(unique(DIS$SubjectID))
+
+sum(unique(text_demo$SubjectID) %in% unique(DIS$SubjectID))
+sum(unique(DIS$SubjectID) %in% unique(text_demo$SubjectID))
+max(DIS$StartedAt)
+```
+
+```{r}
+DIS <- DIS %>% 
+  rename(SubjectID = Subject, 
+         dis = MultipleChoiceResults...13) %>%
+  mutate(dis = str_replace(dis, "\\('", ''),
+         dis = str_replace(dis, "',\\)", ''),
+         TaskName = str_replace(TaskName, "Question ", 'Q')) %>% 
+  dplyr::select(SubjectID, TaskName, dis, everything()) %>% 
+  filter(SubjectID %in% text_demo$SubjectID)
+
+dim(DIS)
+head(DIS)
+length(unique(DIS$SubjectID))
+```
+
+
+```{r}
+DIS <- DIS %>%
+  left_join(
+    text_demo %>%
+      distinct(SubjectID, .keep_all = TRUE) %>%  # keep one row per SubjectID
+      dplyr::select(Q1, SubjectID), by = "SubjectID"
+  ) %>% 
+  dplyr::select(SubjectID, Q1, TaskName, dis, everything()) %>%
+  mutate(dis = factor(dis,
+                      levels = c("Fully agree", "Agree", "Neither agree nor disagree", "Do not agree", "Do not agree at all")))
+
+head(DIS)
+
+
+
+summary_df <- DIS %>%
+  group_by(Q1, TaskName, dis) %>%
+  summarise(count = n(), .groups = "drop") %>%
+  group_by(Q1, TaskName) %>%
+  mutate(percent = count / sum(count) * 100,
+         Q1 = factor(ifelse(Q1 == 1, 'PD', 'Control'), levels = c('PD', 'Control'))) %>%
+  arrange(Q1, TaskName, desc(count))
+
+print(summary_df)
+```
+
+```{r}
+library(dplyr)
+library(tidyr)
+library(purrr)
+
+# Run chi-squared test for each TaskName
+chi2_results <- summary_df %>%
+  group_by(TaskName) %>%
+  select(TaskName, Q1, dis, count) %>%
+  pivot_wider(names_from = Q1, values_from = count, values_fill = 0) %>%
+  group_split() %>%
+  map_df(function(df) {
+    mat <- as.matrix(df[, c("PD", "Control")])
+    rownames(mat) <- df$dis
+    
+    test <- chisq.test(mat)
+    
+    tibble(
+      TaskName = unique(df$TaskName),
+      p_value = round(test$p.value, 3),
+      statistic = round(test$statistic, 2),
+      df = test$parameter
+    )
+  })
+
+print(chi2_results)
+
+
+final_table <- chi2_results %>%
+  left_join(
+    summary_df %>%
+      mutate(stat_str = sprintf("%d (%.1f%%)", count, percent)) %>%
+      select(TaskName, dis, Q1, stat_str) %>%
+      pivot_wider(names_from = dis, values_from = stat_str, values_fill = "0 (0.0%)") %>%
+      pivot_wider(names_from = Q1, values_from = all_of(levels(summary_df$dis)), names_sep = ": "), 
+    by = "TaskName") %>%
+  select(TaskName, ends_with("PD"), ends_with("Control"), everything())
+
+print(final_table)
+
+write.csv(final_table, "Stats_res/DIS_sum_stats.csv", row.names = FALSE)
+```
+
+```{r}
+library(ggplot2)
+blue_palette <- c(
+  "Fully agree" = "#00008B",                   # dark blue
+  "Agree" = "#1E90FF",                         # dodger blue
+  "Neither agree nor disagree" = "#4169E1",   # royal blue
+  "Do not agree" = "#6495ED",                   # cornflower blue
+  "Do not agree at all" = "#ADD8E6"            # light blue
+)
+
+ggplot(summary_df, aes(x = TaskName, y = percent, fill = dis)) +
+  geom_bar(stat = "identity", position = "fill") + # position = "fill" stacks to 100%
+  facet_wrap(~ Q1) +
+  theme_minimal() +
+  scale_fill_manual(values = blue_palette) +
+  labs(title = "", x = "", y = "Percentage", fill = "Dysarthria Impact Scale Response") +
+  theme(axis.text.x = element_text(angle = 45, hjust = 1, size = 8),
+        axis.title.x = element_blank(), axis.ticks.x = element_blank(),
+        panel.grid = element_blank(), axis.title.y = element_text(size = 8),
+        legend.text = element_text(size = 8), legend.title = element_text(size = 8))
+
+ggsave(paste0("Stats_res/DIS_pd.png"), plot = last_plot(), width = 6, height = 3)
+```
+
+```{r}
+summary_df_sub <- DIS %>%
+  left_join(
+    text_demo %>%
+      distinct(SubjectID, .keep_all = TRUE) %>%  # keep one row per SubjectID
+      select(Sex2, SubjectID), by = "SubjectID"
+  ) %>% 
+  group_by(Q1, Sex2, TaskName, dis) %>%
+  summarise(count = n()) %>%
+  mutate(percent = count / sum(count) * 100,
+         Q1 = factor(ifelse(Q1 == 1, 'PD', 'Control'), levels = c('PD', 'Control'))) %>%
+  ungroup()
+
+ggplot(summary_df_sub, aes(x = TaskName, y = percent, fill = dis)) +
+  geom_bar(stat = "identity", position = "fill") +
+  facet_grid(Sex2 ~ Q1) +  # facets by Q1 rows and sex columns
+  labs(title = "", x = "", y = "Percentage", fill = "Dysarthria Impact Scale Response") +
+  scale_fill_manual(values = blue_palette) +
+  theme_minimal() +
+  theme(axis.text.x = element_text(angle = 45, hjust = 1, size = 8),
+        axis.title.x = element_blank(), axis.ticks.x = element_blank(),
+        panel.grid = element_blank(), axis.title.y = element_text(size = 8),
+        legend.text = element_text(size = 8), legend.title = element_text(size = 8))
+
+ggsave(paste0("Stats_res/DIS_sex_pd.png"), plot = last_plot(), width = 6, height = 4)
+```
+
+
+
+# Sub-analysis - cor with QoL
+```{r}
+library(readxl)
+DIS <- read_excel("APGS_DIS_data.xlsx") %>% 
+  filter(str_detect(TaskName, "Question ")) %>% 
+  rename(SubjectID = Subject, 
+         dis = MultipleChoiceResults...13) %>%
+  mutate(dis = str_replace(dis, "\\('", ''),
+         dis = str_replace(dis, "',\\)", ''),
+         TaskName = str_replace(TaskName, "Question ", 'Q')) %>% 
+  dplyr::select(SubjectID, TaskName, dis) %>% 
+  filter(SubjectID %in% text_demo$SubjectID)
+
+
+quantity_features <- c("n_tunits_stanza", "mlt_stanza", "word_n", "vocab_p_stanza", "con_density_stanza")
+lexical_features <- c("NOUN_ratio_stanza", "PRON_ratio_stanza", "NOUN_to_PRON_ratio_stanza", "noun_mods_ratio_stanza",
+                      "VERB_ratio_stanza", "AUX_ratio_stanza", "VERB_to_AUX_ratio_stanza", "verb_mods_ratio_stanza",
+                      "ADJ_ratio_stanza", "ADV_ratio_stanza", "INTJ_ratio_stanza")
+
+run_pca_task <- function(data, task_name, features, base_pc_name) {
+  # Filter for the task
+  task_data <- data %>%
+    filter(Task == task_name) %>%
+    dplyr::select(SubjectID, Task, all_of(features)) %>%
+    na.omit()
+
+  # Run PCA on scaled features
+  pca <- prcomp(scale(task_data %>% dplyr::select(-SubjectID, -Task)), center = TRUE, scale. = TRUE)
+
+  print(paste("PCA Summary for", base_pc_name, "in Task:", task_name))
+  print(summary(pca))
+  print(round(pca$rotation[, 1], 3))
+
+  pc_name <- paste0(base_pc_name, "_", task_name)
+
+  pc1_df <- data.frame(
+    SubjectID = task_data$SubjectID,
+    Task = task_data$Task
+  )
+  pc1_df[[pc_name]] <- pca$x[, 1]
+
+  return(pc1_df)
+}
+
+quantity_PC1_PICT <- run_pca_task(text_demo, "PICT", quantity_features, "quantity_PC1")
+quantity_PC1_MONO <- run_pca_task(text_demo, "MONO", quantity_features, "quantity_PC1")
+
+lexical_PC1_PICT <- run_pca_task(text_demo, "PICT", lexical_features, "lexical_PC1")
+lexical_PC1_MONO <- run_pca_task(text_demo, "MONO", lexical_features, "lexical_PC1")
+
+wer <- text_demo %>% filter(Task == "READ") %>% dplyr::select(SubjectID, wer)
+speech_rate_READ <- text_demo %>% filter(Task == "READ") %>% dplyr::select(SubjectID, speech_rate) %>% rename(speech_rate_READ = speech_rate)
+
+speech_rate_PICT <- text_demo %>% filter(Task == "PICT") %>% dplyr::select(SubjectID, speech_rate) %>% rename(speech_rate_PICT = speech_rate)
+speech_rate_MONO <- text_demo %>% filter(Task == "MONO") %>% dplyr::select(SubjectID, speech_rate) %>% rename(speech_rate_MONO = speech_rate)
+
+subclauses_PICT <- text_demo %>% filter(Task == "PICT") %>% dplyr::select(SubjectID, subor_clauses_p_stanza) %>% rename(subclauses_PICT = subor_clauses_p_stanza)
+subclauses_MONO <- text_demo %>% filter(Task == "MONO") %>% dplyr::select(SubjectID, subor_clauses_p_stanza) %>% rename(subclauses_MONO = subor_clauses_p_stanza)
+
+DIS_read <- DIS %>%
+  left_join(wer , by = "SubjectID") %>%
+  left_join(speech_rate_READ , by = "SubjectID") %>%
+  
+  left_join(text_demo %>% filter(Task == "READ") %>% dplyr::select(SubjectID, Age_updated, Sex2, Language_multi, Education_collapse), by = "SubjectID") %>%
+  mutate(dis_bin = ifelse(dis %in% c("Fully agree", "Agree"), 1, 0))
+
+head(DIS_read, 10)
+
+DIS_long <- DIS %>%
+  left_join(quantity_PC1_PICT %>% dplyr::select(-Task), by = "SubjectID") %>%
+  left_join(quantity_PC1_MONO %>% dplyr::select(-Task), by = "SubjectID") %>%
+  
+  left_join(lexical_PC1_PICT %>% dplyr::select(-Task), by = "SubjectID") %>%
+  left_join(lexical_PC1_MONO %>% dplyr::select(-Task), by = "SubjectID") %>%
+
+  left_join(speech_rate_PICT , by = "SubjectID") %>%
+  left_join(speech_rate_MONO , by = "SubjectID") %>%
+  
+  left_join(subclauses_PICT , by = "SubjectID") %>%
+  left_join(subclauses_MONO , by = "SubjectID")%>%
+  
+  left_join(text_demo %>% filter(Task == "READ") %>% dplyr::select(SubjectID, Age_updated, Sex2, Language_multi, Education_collapse), by = "SubjectID") %>%
+  mutate(dis_bin = ifelse(dis %in% c("Fully agree", "Agree"), 1, 0)) %>%
+  pivot_longer(
+    cols = c(quantity_PC1_PICT, quantity_PC1_MONO,
+             lexical_PC1_PICT, lexical_PC1_MONO,
+             speech_rate_PICT, speech_rate_MONO,
+             subclauses_PICT, subclauses_MONO),
+    names_to = c(".value", "Task"),
+    names_pattern = "^(.*)_(PICT|MONO)$"
+  )
+
+head(DIS_long, 10)
+```
+
+```{r glm model}
+for (q in paste0("Q", 1:6)) {
+  model <- glm(
+    dis_bin ~ speech_rate + subclauses + quantity_PC1 + lexical_PC1 + Task + Age_updated + Sex2 + Language_multi+ Education_collapse,
+    data = DIS_long %>% filter(TaskName == q, Task %in% c("PICT", "MONO")),
+    family = binomial
+  )
+  print(paste("Results for", q))
+  print(summary(model))
+}
+
+
+for (q in paste0("Q", 1:6)) {
+  model <- glm(
+    dis_bin ~ speech_rate_READ + wer + Age_updated + Sex2 + Language_multi+ Education_collapse,
+    data = DIS_read %>% filter(TaskName == q),
+    family = binomial
+  )
+  print(paste("Results for", q))
+  print(summary(model))
+}
+
+```
+
+```{r results table}
+get_model_DIS_long <- function(q) {
+  model <- glm(
+    dis_bin ~ speech_rate + subclauses + quantity_PC1 + lexical_PC1 + Task + Age_updated + Sex2 + Language_multi+ Education_collapse,
+    data = DIS_long %>% filter(TaskName == q, Task %in% c("PICT", "MONO")),
+    family = binomial
+  )
+  
+  broom::tidy(model) %>%
+    mutate(
+      estimate = round(estimate, 2),
+      std.error = round(std.error, 2),
+      statistic = round(statistic, 2),
+      p.value = round(p.value, 3),
+      signif_code = case_when(
+        p.value < 0.001 ~ "***",
+        p.value < 0.01 ~ "**",
+        p.value < 0.05 ~ "*",
+        TRUE ~ ""
+      ),
+      TaskName = q,
+      ModelType = "PICT_MONO"
+    )
+}
+
+get_model_DIS_read <- function(q) {
+  model <- glm(
+    dis_bin ~ speech_rate_READ + wer + Age_updated + Sex2 + Language_multi+ Education_collapse,
+    data = DIS_read %>% filter(TaskName == q),
+    family = binomial
+  )
+  
+  broom::tidy(model) %>%
+    mutate(
+      estimate = round(estimate, 2),
+      std.error = round(std.error, 2),
+      statistic = round(statistic, 2),
+      p.value = round(p.value, 3),
+      signif_code = case_when(
+        p.value < 0.001 ~ "***",
+        p.value < 0.01 ~ "**",
+        p.value < 0.05 ~ "*",
+        TRUE ~ ""
+      ),
+      TaskName = q,
+      ModelType = "READ"
+    )
+}
+
+results_DIS_long <- map_dfr(paste0("Q", 1:6), get_model_DIS_long)
+results_DIS_read <- map_dfr(paste0("Q", 1:6), get_model_DIS_read)
+
+combined_results <- bind_rows(results_DIS_long, results_DIS_read)
+
+write_csv(combined_results, "Stats_res/APGS_May2025_cor_QoL.csv")
+```
+
+
+# Heatmap - 3 tasks & models
+
+```{r}
+final_regression_results <- read_csv("Stats_res/APGS_May2025_pd_lm.csv", col_names = T, show_col_types = FALSE)
+final_multinom_results <- read_csv("Stats_res/APGS_May2025_pd_multinom.csv", col_names = T, show_col_types = FALSE)
+colnames(final_regression_results)
+colnames(final_multinom_results)
+
+plt_regression <- rbind(
+  final_regression_results %>% 
+    select(c(Task, Outcome, covariate_set, term, FDR, Signif)),
+  final_multinom_results %>% 
+    mutate(Outcome = y.level) %>% 
+    select(c(Task, Outcome, covariate_set, term, FDR, Signif))
+  )
+
+plt_regression
+
+outcome_level <- c(
+    "Word count",
+    "Speech rate",
+    "Word error rate",
+    "Number of T-units",
+    "Mean length of T-unit",
+    "Subordinate clauses ratio",
+    "Type-token ratio",
+    "Content density",
+    "Noun ratio",
+    "Pronoun ratio",
+    "Noun-to-pronoun ratio",
+    "Verb ratio",
+    "Auxiliary verb ratio",
+    "Verb-to-auxiliary ratio",
+    "Noun modifiers ratio",
+    "Verb modifiers ratio",
+    "Adjective ratio",
+    "Adverb ratio",
+    "Interjection ratio",
+    "Positive vs neutral sentiment",
+    "Negative vs neutral sentiment"
+  )
+
+
+plt_regression %>% filter(!is.na(FDR)) %>%
+  mutate(Outcome = recode(Outcome,
+    "speech_rate" = "Speech rate",
+    "wer" = "Word error rate",
+    "vocab_p_stanza" = "Type-token ratio",
+    "noun_mods_ratio_stanza" = "Noun modifiers ratio",
+    "verb_mods_ratio_stanza" = "Verb modifiers ratio",
+    "subor_clauses_p_stanza" = "Subordinate clauses ratio",
+    "PRON_ratio_stanza" = "Pronoun ratio",
+    "VERB_ratio_stanza" = "Verb ratio",
+    "word_n" = "Word count",
+    "con_density_stanza" = "Content density",
+    "n_tunits_stanza" = "Number of T-units",
+    "mlt_stanza" = "Mean length of T-unit",
+    "NOUN_ratio_stanza" = "Noun ratio",
+    "NOUN_to_PRON_ratio_stanza" = "Noun-to-pronoun ratio",
+    "AUX_ratio_stanza" = "Auxiliary verb ratio",
+    "VERB_to_AUX_ratio_stanza" = "Verb-to-auxiliary ratio",
+    "ADJ_ratio_stanza" = "Adjective ratio",
+    "ADV_ratio_stanza" = "Adverb ratio",
+    "INTJ_ratio_stanza" = "Interjection ratio",
+    "positive" = "Positive vs neutral sentiment",
+    "negative" = "Negative vs neutral sentiment"
+  ),
+   Task = recode(Task, 
+     'READ' = 'Reading', 
+     'PICT' = 'Picture description', 
+     'MONO' = 'Monologue'
+    )) %>%
+  
+  mutate(Outcome = factor(Outcome, levels = outcome_level)) %>% 
+
+  mutate(
+    Signif = ifelse(Signif == 'ns', ' ', Signif),
+    Signif = factor(Signif, levels = c("*", "**", "***", " ")),
+    adjustment = factor(case_when(
+      covariate_set == 'cov0' ~ "Unadjusted Model",
+      covariate_set == 'cov1' ~ "Model 1",
+      covariate_set == 'cov2' ~ "Model 2"
+    ), levels = c("Unadjusted Model", "Model 1", "Model 2"))
+    ) %>%
+  
+  ggplot(aes(x = Outcome, y = Task, fill = Signif)) +
+  geom_tile(color = "white") +
+  geom_text(aes(label = Signif), size = 3.2) +
+  theme_linedraw() + 
+  facet_wrap(~adjustment, ncol = 1) +
+  scale_fill_manual(
+    name = "Significance level",
+    values = c("*" = "#F6BDC0", "**" = "#F1959B", "***" = "#EA4C46", " " = "#fffaf5"),
+    labels = c("*" = "* (p < .05)", "**" = "** (p < .01)", "***" = "*** (p < .001)", " " = "Non-significant")
+  ) +
+  labs(title = "", x = "", y = "", fill = "Significance level") +
+  theme(
+    axis.text.x = element_text(angle = 45, hjust = 1, size=8),
+    strip.text = element_text(size = 9),
+    legend.title = element_text(size = 8),
+    legend.text = element_text(size = 8),
+    axis.text.y = element_text(size = 8),
+    panel.grid = element_blank()
+  )
+
+ggsave(paste0("Stats_res/lm_model.png"), plot = last_plot(), width = 9, height = 5)
+```
+
+
+# Heatmap - sex_pd
+
+```{r}
+final_regression_results <- read_csv("Stats_res/APGS_May2025_sex_pd_lm.csv", col_names = T, show_col_types = FALSE)
+final_multinom_results <- read_csv("Stats_res/APGS_May2025_sex_pd_multinom.csv", col_names = T, show_col_types = FALSE)
+
+Comparison_plot = c(
+    "Female case vs Male case",
+    "Female control vs Male control",
+    "Female case vs Female control",
+    "Male case vs Male control"
+)
+
+outcome_level <- c(
+    "Word count",
+    "Speech rate",
+    "Word error rate",
+    "Number of T-units",
+    "Mean length of T-unit",
+    "Subordinate clauses ratio",
+    "Type-token ratio",
+    "Content density",
+    "Noun ratio",
+    "Pronoun ratio",
+    "Noun-to-pronoun ratio",
+    "Verb ratio",
+    "Auxiliary verb ratio",
+    "Verb-to-auxiliary ratio",
+    "Noun modifiers ratio",
+    "Verb modifiers ratio",
+    "Adjective ratio",
+    "Adverb ratio",
+    "Interjection ratio",
+    "Positive vs neutral sentiment",
+    "Negative vs neutral sentiment"
+  )
+
+
+plt_regression <- rbind(
+  final_regression_results %>% 
+    select(c(Task, response, covariate_set, ref_level, term, FDR, Signif)),
+
+    final_multinom_results %>% 
+    mutate(response = y.level, ref_level = ref_subgroup) %>% 
+    select(c(Task, response, covariate_set, ref_level, term, FDR, Signif))
+  ) %>% 
+  
+  filter(covariate_set == 'cov2') %>% 
+  filter(!is.na(FDR)) %>%
+
+    mutate(
+    Comparison = paste0(term, ' vs ', ref_level),
+    Comparison = gsub('_', ' ', Comparison),
+    Comparison = gsub('Case', 'case', Comparison),
+    Comparison = gsub('Control', 'control', Comparison),
+    Comparison = factor(Comparison, levels = Comparison_plot),
+
+    Outcome = recode(response,
+                      "speech_rate" = "Speech rate",
+                      "wer" = "Word error rate",
+                      "vocab_p_stanza" = "Type-token ratio",
+                      "noun_mods_ratio_stanza" = "Noun modifiers ratio",
+                      "verb_mods_ratio_stanza" = "Verb modifiers ratio",
+                      "subor_clauses_p_stanza" = "Subordinate clauses ratio",
+                      "PRON_ratio_stanza" = "Pronoun ratio",
+                      "VERB_ratio_stanza" = "Verb ratio",
+                      "word_n" = "Word count",
+                      "con_density_stanza" = "Content density",
+                      "n_tunits_stanza" = "Number of T-units",
+                      "mlt_stanza" = "Mean length of T-unit",
+                      "NOUN_ratio_stanza" = "Noun ratio",
+                      "NOUN_to_PRON_ratio_stanza" = "Noun-to-pronoun ratio",
+                      "AUX_ratio_stanza" = "Auxiliary verb ratio",
+                      "VERB_to_AUX_ratio_stanza" = "Verb-to-auxiliary ratio",
+                      "ADJ_ratio_stanza" = "Adjective ratio",
+                      "ADV_ratio_stanza" = "Adverb ratio",
+                      "INTJ_ratio_stanza" = "Interjection ratio",
+                      "positive" = "Positive vs neutral sentiment",
+                      "negative" = "Negative vs neutral sentiment"),
+  Outcome = factor(Outcome, levels = outcome_level),
+  
+  Task = factor(Task, levels = c('READ', 'PICT', 'MONO')),
+  Task = recode(Task, 
+     'READ' = 'Reading', 
+     'PICT' = 'Picture description', 
+     'MONO' = 'Monologue'
+    ),
+  
+  Signif = ifelse(Signif == 'ns', ' ', Signif),
+  Signif = factor(Signif, levels = c("*", "**", "***", " "))
+  ) 
+plt_regression
+
+plt_regression %>%
+  ggplot(aes(x = Outcome, y = Comparison, fill = Signif)) +
+  geom_tile(color = "white") +
+  geom_text(aes(label = Signif), size = 3.2) +
+  theme_linedraw() + 
+  facet_wrap(~Task, ncol = 1) +
+  scale_fill_manual(
+    name = "Significance level",
+    values = c("*" = "#F6BDC0", "**" = "#F1959B", "***" = "#EA4C46", " " = "#fffaf5"),
+    labels = c("*" = "* (p < .05)", "**" = "** (p < .01)", "***" = "*** (p < .001)", " " = "Non-significant")
+  ) +
+  labs(title = "", x = "", y = "", fill = "Significance level") +
+  theme(
+    axis.text.x = element_text(angle = 45, hjust = 1, size=8),
+    strip.text = element_text(size = 9),
+    legend.title = element_text(size = 8),
+    legend.text = element_text(size = 8),
+    axis.text.y = element_text(size = 8),
+    panel.grid = element_blank()
+  )
+
+ggsave(paste0("Stats_res/lm_model_sex_pd.png"), plot = last_plot(), width = 9, height = 5)
+```
+
+# Boxplot - pd
+```{r}
+blue_colors <- c("#ADD8E6", "#87CEFA", "#6495ED", "#4682B4", "#1E90FF", "#4169E1", "#0000CD", "#00008B", "#191970")
+
+purple_colors <- c("#F3E5F5", "#E1BEE7", "#CE93D8", "#BA68C8", "#AB47BC", "#9C27B0", "#8E24AA", "#7B1FA2", "#6A1B9A", "#4A148C")
+
+mycolor_pd <- c("2" = "#87CEFA", "1" = "#4169E1")
+
+custom_labels_pd <- c("2" = "Control", "1" = "Case") 
+
+group_boxplot <- function(data, exclude_task = "READ", x_var, y_var, facet_var, 
+                          fill_colors, y_lab, title = "", fill_labels) {
+  data %>%
+    filter(!.data[[facet_var]] %in% exclude_task) %>%
+    mutate(Task = recode(Task, 
+     'READ' = 'Reading', 
+     'PICT' = 'Picture description', 
+     'MONO' = 'Monologue'
+    )) %>%
+    ggplot(aes_string(x = x_var, y = y_var, fill = x_var)) +
+    geom_boxplot(width = 0.4, size = 0.4, outlier.shape = 1, outlier.size = 1) + 
+    facet_wrap(as.formula(paste("~", facet_var))) +
+    theme_linedraw() + 
+    theme(axis.text.x = element_blank(), axis.ticks.x = element_blank(), 
+          panel.grid = element_blank(), axis.title.y = element_text(size = 9),
+          legend.text = element_text(size = 8)) +
+    ylab(y_lab) +
+    xlab("") +
+    labs(title = title, fill = "") + 
+    scale_fill_manual(values = fill_colors, labels = fill_labels) 
+}
+
+
+text_demo <- mutate(text_demo,
+                    Task = factor(Task, levels = c('READ', 'PICT', 'MONO')),
+                    Q1 = factor(Q1, levels = c('1', '2')))
+
+final_regression_results <- read_csv("Stats_res/APGS_May2025_pd_lm.csv", col_names = T, show_col_types = FALSE)
+
+final_regression_results %>% 
+   filter(Signif != 'ns') %>% 
+   distinct(Outcome)
+sig_outcomes <- c("word_n", "speech_rate", "vocab_p_stanza", "con_density_stanza", 
+                   "VERB_ratio_stanza", "NOUN_ratio_stanza", "PRON_ratio_stanza", "NOUN_to_PRON_ratio_stanza", 
+                   "verb_mods_ratio_stanza", "noun_mods_ratio_stanza", "ADJ_ratio_stanza", "ADV_ratio_stanza", 
+                   "INTJ_ratio_stanza", "subor_clauses_p_stanza", "wer")
+
+y_labels <- c(
+  speech_rate = "Speech rate (words/sec)",
+  wer = "Word error rate",
+  vocab_p_stanza = "Type-token ratio",
+  noun_mods_ratio_stanza = "Noun modifiers ratio",
+  verb_mods_ratio_stanza = "Verb modifiers ratio",
+  subor_clauses_p_stanza = "Subordinate clauses ratio",
+  PRON_ratio_stanza = "Pronoun ratio",
+  VERB_ratio_stanza = "Verb ratio",
+  word_n = "Word count",
+  con_density_stanza = "Content density",
+  n_tunits_stanza = "Number of T-units",
+  mlt_stanza = "Mean length of T-unit",
+  NOUN_ratio_stanza = "Noun ratio",
+  NOUN_to_PRON_ratio_stanza = "Noun-to-pronoun ratio",
+  AUX_ratio_stanza = "Auxiliary verb ratio",
+  VERB_to_AUX_ratio_stanza = "Verb-to-auxiliary ratio",
+  ADJ_ratio_stanza = "Adjective ratio",
+  ADV_ratio_stanza = "Adverb ratio",
+  INTJ_ratio_stanza = "Interjection ratio",
+  positive = "Positive vs neutral sentiment",
+  negative = "Negative vs neutral sentiment"
+)
+
+for (col in sig_outcomes) {
+  y_lab <- y_labels[[col]]
+
+  if (col == 'wer') {
+      p <- group_boxplot(text_demo, exclude_task = c('PICT', 'MONO'), x_var = 'Q1', y_var = col, 'Task', 
+                          fill_colors = mycolor_pd, y_lab = y_lab, title = "", fill_labels = custom_labels_pd)
+      print(p)
+  }  else if (col == 'speech_rate') {
+      p <- group_boxplot(text_demo, exclude_task = "none", x_var = 'Q1', y_var = col, 'Task', 
+                          fill_colors = mycolor_pd, y_lab = y_lab, title = "", fill_labels = custom_labels_pd)
+      print(p)
+  } else {
+      p <- group_boxplot(text_demo, exclude_task = "READ", x_var = 'Q1', y_var = col, 'Task', 
+                          fill_colors = mycolor_pd, y_lab = y_lab, title = "", fill_labels = custom_labels_pd)
+      print(p)
+  }
+}
+```
+
+
+```{r}
+library(patchwork)
+
+group_boxplot <- function(data, exclude_task = "READ", x_var, y_var, facet_var, 
+                          fill_colors = mycolor_cc, y_lab, title = "", fill_labels = custom_labels_sex_pd) {
+  data %>%
+    filter(!.data[[facet_var]] %in% exclude_task) %>%
+    mutate(Task = recode(Task, 
+     'READ' = 'Reading', 
+     'PICT' = 'Picture description', 
+     'MONO' = 'Monologue'
+    )) %>%
+    ggplot(aes_string(x = x_var, y = y_var, fill = x_var)) +
+    geom_boxplot(width = 0.4, size = 0.4, outlier.shape = 1, outlier.size = 1) + 
+    facet_wrap(as.formula(paste("~", facet_var))) +
+    theme_linedraw() +
+    ylab(y_lab) +
+    xlab("") +
+    labs(title = title, fill = "") + 
+    scale_fill_manual(values = fill_colors, labels = fill_labels)  + 
+    theme(axis.text.x = element_blank(), axis.ticks.x = element_blank(), 
+          panel.grid = element_blank(), axis.title.y = element_text(size = 9),
+          legend.position = "none")
+}
+
+
+plot_list <- list()
+
+for (col in sig_outcomes) {
+  y_lab <- y_labels[[col]]
+
+  if (col == 'wer') {
+    p <- group_boxplot(text_demo, exclude_task = c('PICT', 'MONO'), x_var = 'Q1', y_var = col, 'Task',
+                       fill_colors = mycolor_pd, y_lab = y_lab, title = "", fill_labels = custom_labels_pd)
+  } else if (col == 'speech_rate') {
+    p <- group_boxplot(text_demo, exclude_task = "none", x_var = 'Q1', y_var = col, 'Task',
+                       fill_colors = mycolor_pd, y_lab = y_lab, title = "", fill_labels = custom_labels_pd)
+  } else {
+    p <- group_boxplot(text_demo, exclude_task = "READ", x_var = 'Q1', y_var = col, 'Task',
+                       fill_colors = mycolor_pd, y_lab = y_lab, title = "", fill_labels = custom_labels_pd)
+  }
+
+  plot_list[[length(plot_list) + 1]] <- p
+}
+
+sentiment_plot <- text_demo %>%
+  filter(Task != 'READ') %>%
+    mutate(Task = recode(Task, 
+     'READ' = 'Reading', 
+     'PICT' = 'Picture description', 
+     'MONO' = 'Monologue'
+    )) %>%
+  group_by(Task, Q1, sentiment) %>%
+  summarise(n = n(), .groups = "drop") %>%
+  group_by(Task, Q1) %>%
+  mutate(prop = n / sum(n)) %>%
+  ggplot(aes(x = sentiment, y = prop, fill = Q1)) +
+  geom_col(position = position_dodge(width = .9), color = "black", linewidth = 0.2) +
+  facet_wrap(~Task) +
+  ylab("Proportion of sentiment category") +
+  labs(fill = '') +
+  theme_linedraw() + 
+  scale_fill_manual(values = mycolor_pd, labels = custom_labels_pd) +
+  theme(
+    panel.grid = element_blank(), axis.title.y = element_text(size = 9), axis.title.x = element_blank(), 
+    legend.position = "right",
+    legend.key.size = unit(0.5, "cm"),
+    legend.text = element_text(size = 7)
+  )
+
+# Add sentiment plot to list
+plot_list[[length(plot_list) + 1]] <- sentiment_plot
+
+combined_plot <- wrap_plots(plotlist = plot_list, ncol = 4)
+
+print(combined_plot)
+
+
+ggsave(paste0("Stats_res/boxplot_pd.png"), plot = combined_plot, width = 16, height = 12)
+
+```
+
+
+
+
+# Boxplot - sex_pd
+```{r}
+text_demo <- text_demo %>%
+  mutate(
+    Task = factor(Task, levels = c('READ', 'PICT', 'MONO')),
+    sex_pd  = factor(sex_pd, levels = c('Female_Control', 'Female_Case', 'Male_Control', 'Male_Case'))
+    )
+
+blue_colors <- c("#ADD8E6", "#87CEFA", "#6495ED", "#4682B4", "#1E90FF", "#4169E1", "#0000CD", "#00008B", "#191970")
+
+purple_colors <- c("#F3E5F5", "#E1BEE7", "#CE93D8", "#BA68C8", "#AB47BC", "#9C27B0", "#8E24AA", "#7B1FA2", "#6A1B9A", "#4A148C")
+
+mycolor_cc = c(
+  'Female_Control' = "#F3E5F5",   
+  'Female_Case'    = "#CE93D8",  
+  'Male_Control'   = "#ADD8E6",   
+  'Male_Case'      = "#6495ED" )
+
+custom_labels_sex_pd <- c(
+  "Female_Control" = "Female Control",
+  "Female_Case" = "Female Case",
+  "Male_Control" = "Male Control",
+  "Male_Case" = "Male Case") 
+
+group_boxplot <- function(data, exclude_task = "READ", x_var, y_var, facet_var, 
+                          fill_colors = mycolor_cc, y_lab, title = "", fill_labels = custom_labels_sex_pd) {
+  data %>%
+    filter(!.data[[facet_var]] %in% exclude_task) %>%
+    mutate(Task = recode(Task, 
+     'READ' = 'Reading', 
+     'PICT' = 'Picture description', 
+     'MONO' = 'Monologue'
+    )) %>%
+    ggplot(aes_string(x = x_var, y = y_var, fill = x_var)) +
+    geom_boxplot(width = 0.4, size = 0.4, outlier.shape = 1, outlier.size = 1) + 
+    facet_wrap(as.formula(paste("~", facet_var))) +
+    theme_linedraw() + 
+    theme(axis.text.x = element_blank(), axis.ticks.x = element_blank(), 
+          panel.grid = element_blank(), axis.title.y = element_text(size = 9),
+          legend.text = element_text(size = 8)) +
+    ylab(y_lab) +
+    xlab("") +
+    labs(title = title, fill = "") + 
+    scale_fill_manual(values = fill_colors, labels = fill_labels) 
+}
+
+
+text_demo <- mutate(text_demo,
+                    Task = factor(Task, levels = c('READ', 'PICT', 'MONO')),
+                    Q1 = factor(Q1, levels = c('1', '2')))
+
+final_regression_results <- read_csv("Stats_res/APGS_May2025_sex_pd_lm.csv", col_names = T, show_col_types = FALSE)
+
+sig_outcomes <- final_regression_results %>% 
+   filter(covariate_set == 'cov2' & Signif != 'ns') %>% 
+   distinct(response)
+
+sig_outcomes$response
+sig_outcomes <- c("wer", "word_n", "speech_rate", "vocab_p_stanza", "con_density_stanza", 
+                   "VERB_ratio_stanza", "NOUN_ratio_stanza", "PRON_ratio_stanza", "NOUN_to_PRON_ratio_stanza", 
+                   "noun_mods_ratio_stanza", "ADV_ratio_stanza", "INTJ_ratio_stanza", 
+                   "n_tunits_stanza", "subor_clauses_p_stanza")
+
+y_labels <- c(
+  speech_rate = "Speech rate (words/sec)",
+  wer = "Word error rate",
+  vocab_p_stanza = "Type-token ratio",
+  noun_mods_ratio_stanza = "Noun modifiers ratio",
+  verb_mods_ratio_stanza = "Verb modifiers ratio",
+  subor_clauses_p_stanza = "Subordinate clauses ratio",
+  PRON_ratio_stanza = "Pronoun ratio",
+  VERB_ratio_stanza = "Verb ratio",
+  word_n = "Word count",
+  con_density_stanza = "Content density",
+  n_tunits_stanza = "Number of T-units",
+  mlt_stanza = "Mean length of T-unit",
+  NOUN_ratio_stanza = "Noun ratio",
+  NOUN_to_PRON_ratio_stanza = "Noun-to-pronoun ratio",
+  AUX_ratio_stanza = "Auxiliary verb ratio",
+  VERB_to_AUX_ratio_stanza = "Verb-to-auxiliary ratio",
+  ADJ_ratio_stanza = "Adjective ratio",
+  ADV_ratio_stanza = "Adverb ratio",
+  INTJ_ratio_stanza = "Interjection ratio",
+  positive = "Positive vs neutral sentiment",
+  negative = "Negative vs neutral sentiment"
+)
+
+for (col in sig_outcomes) {
+  y_lab <- y_labels[[col]]
+
+  if (col == 'wer') {
+      p <- group_boxplot(text_demo, exclude_task = c('PICT', 'MONO'), x_var = 'sex_pd', y_var = col, 'Task', 
+                          y_lab = y_lab, title = "")
+      print(p)
+  }  else if (col == 'speech_rate') {
+      p <- group_boxplot(text_demo, exclude_task = "none", x_var = 'sex_pd', y_var = col, 'Task', 
+                          y_lab = y_lab, title = "")
+      print(p)
+  } else {
+      p <- group_boxplot(text_demo, exclude_task = "READ", x_var = 'sex_pd', y_var = col, 'Task', 
+                          y_lab = y_lab, title = "")
+      print(p)
+  }
+}
+```
+
+
+```{r}
+library(patchwork)
+
+group_boxplot <- function(data, exclude_task = "READ", x_var, y_var, facet_var, 
+                          fill_colors = mycolor_cc, y_lab, title = "", fill_labels = custom_labels_sex_pd) {
+  data %>%
+    filter(!.data[[facet_var]] %in% exclude_task) %>%
+    mutate(Task = recode(Task, 
+     'READ' = 'Reading', 
+     'PICT' = 'Picture description', 
+     'MONO' = 'Monologue'
+    )) %>%
+    ggplot(aes_string(x = x_var, y = y_var, fill = x_var)) +
+    geom_boxplot(width = 0.4, size = 0.4, outlier.shape = 1, outlier.size = 1) + 
+    facet_wrap(as.formula(paste("~", facet_var))) +
+    theme_linedraw() +
+    ylab(y_lab) +
+    xlab("") +
+    labs(title = title, fill = "") + 
+    scale_fill_manual(values = fill_colors, labels = fill_labels)  + 
+    theme(axis.text.x = element_blank(), axis.ticks.x = element_blank(), 
+          panel.grid = element_blank(), axis.title.y = element_text(size = 9),
+          legend.position = "none")
+}
+
+
+plot_list <- list()
+
+for (col in sig_outcomes) {
+  y_lab <- y_labels[[col]]
+
+  if (col == 'wer') {
+      p <- group_boxplot(text_demo, exclude_task = c('PICT', 'MONO'), x_var = 'sex_pd', y_var = col, 'Task', 
+                          y_lab = y_lab, title = "")
+  }  else if (col == 'speech_rate') {
+      p <- group_boxplot(text_demo, exclude_task = "none", x_var = 'sex_pd', y_var = col, 'Task', 
+                          y_lab = y_lab, title = "")
+  } else {
+      p <- group_boxplot(text_demo, exclude_task = "READ", x_var = 'sex_pd', y_var = col, 'Task', 
+                          y_lab = y_lab, title = "")
+  }
+
+  plot_list[[length(plot_list) + 1]] <- p
+}
+
+sentiment_plot <- text_demo %>%
+  filter(Task != 'READ') %>%
+    mutate(Task = recode(Task, 
+     'READ' = 'Reading', 
+     'PICT' = 'Picture description', 
+     'MONO' = 'Monologue'
+    )) %>%
+  group_by(Task, sex_pd, sentiment) %>%
+  summarise(n = n(), .groups = "drop") %>%
+  group_by(Task, sex_pd) %>%
+  mutate(prop = n / sum(n)) %>%
+  ggplot(aes(x = sentiment, y = prop, fill = sex_pd)) +
+  geom_col(position = position_dodge(width = .9), color = "black", linewidth = 0.2) +
+  facet_wrap(~Task) +
+  ylab("Proportion of sentiment category") +
+  labs(fill = '') +
+  theme_linedraw() + 
+  scale_fill_manual(values = mycolor_cc, labels = custom_labels_sex_pd) +
+  theme(
+    panel.grid = element_blank(), axis.title.y = element_text(size = 9), axis.title.x = element_blank(), 
+    legend.position = "right",
+    legend.key.size = unit(0.5, "cm"),
+    legend.text = element_text(size = 7)
+  )
+
+# Add sentiment plot to list
+plot_list[[length(plot_list) + 1]] <- sentiment_plot
+
+combined_plot <- wrap_plots(plotlist = plot_list, ncol = 5)
+
+print(combined_plot)
+
+
+ggsave(paste0("Stats_res/boxplot_sex_pd.png"), plot = combined_plot, width = 19, height = 10)
+
+```
+
+# Sensitivity analysis
+
+## Incompletion
+```{r Incompletion Comparison}
+library(readr)
+library(dplyr)
+library(stringr)
+library(dplyr)
+library(lubridate)
+
+APGS <- read_csv("/Users/fangyuc/Desktop/PhD/PhD project/APGS cohort desciption/APGS_20250612/APGS_cln_data.csv", show_col_types = FALSE)
+texts <- read_csv("APGS_text_data_TEST_Online_Aug2024_31May2025.csv", show_col_types = FALSE)
+
+# Print counts
+cat("Unique ID in text_all:", n_distinct(texts$SubjectID), "\n")
+
+# Lowercase IDs
+texts <- texts %>%
+  mutate(SubjectID = str_to_lower(SubjectID))
+
+APGS <- APGS %>%
+  mutate(STUDYCODE_ID = str_to_lower(STUDYCODE_ID))
+
+# Get subset of APGS with matching IDs and non-missing Sex2
+textID <- texts$SubjectID
+apgs <- APGS %>%
+  filter(STUDYCODE_ID %in% textID, !is.na(Sex2))
+
+cat("Demo entries in text_all:", nrow(apgs), "\n")
+
+# Merge texts and demographics
+texts_demo <- texts %>%
+  inner_join(apgs, by = c("SubjectID" = "STUDYCODE_ID"))
+
+cat("Demo entries in text_all after merge:", nrow(texts_demo), "\n")
+cat("Unique IDs with demo in text_all:", n_distinct(texts_demo$SubjectID), "\n")
+
+
+texts_demo <- texts_demo %>%
+  distinct(SubjectID, Task, .keep_all = TRUE) %>%
+  
+    mutate(
+        StartDate = as.Date(StartDate),  # convert datetime to Date
+        Date = ymd(as.character(Date)),  # convert numeric yyyymmdd to Date
+        Age_updated = Age + floor(as.numeric(difftime(Date, StartDate, units = "days")) / 365.25)
+    ) %>%
+  
+  mutate(
+    diagnosis_yr = Age_updated - AgeofDiagnosis,
+    onset_yr = Age_updated - AgeofOnset,
+    
+    QC = if_else(paste(SubjectID, Task) %in% paste(text_demo$SubjectID, text_demo$Task), "yes", "no"),
+    Task = factor(Task, levels = c('READ', 'PICT', 'MONO')),
+    
+    Ethnicity_collapse = case_when(
+      Ethnicity %in% c("East Asian", "South Asian", "South East Asian", "Middle Eastern") ~ "Asian",
+      Ethnicity %in% c("Indigenous Australian/Torres Strait Islander", "Latin American", "Mixed", "Pacific Islander") ~ "Other",
+      Ethnicity == "African" ~ "African",
+      TRUE ~ Ethnicity
+    ),
+    Ethnicity_collapse = factor(Ethnicity_collapse, levels = c("European", "Asian", "Other", "African")),
+    
+    Education_collapse = case_when(
+      Education_cat %in% c("Postgraduate degree", "Bachelor’s degree", "Graduate diploma or certificate") ~ "University education",
+      Education_cat %in% c("Advanced Diploma or Diploma", "Certificate III/IV") ~ "Vocational education",
+      Education_cat %in% c("Senior secondary school", "Secondary school or less", "Never attended / kindergarten only") ~ "Senior secondary or less",
+      TRUE ~ Education_cat
+    ),
+    Education_collapse = factor(Education_collapse, levels = c("University education", "Vocational education", "Senior secondary or less")),    
+    mood = ifelse(Q6== "Yes"| anxiety== "Yes"| bipolar== "Yes", "Yes", "No"),
+    
+    mood = ifelse(Q6== "Yes"| anxiety== "Yes"| bipolar== "Yes", "Yes", "No"),
+    
+    cognition = ifelse(
+      rowSums(across(
+        c(frontotemporal_dementia, vascular_dementia, mci, pd_dementia,
+          dementia_related_to_pd_or_not_specified, alzheimer, dlb),
+        ~ . == "Yes"
+      ), na.rm = TRUE) > 0,
+      "Yes", "No"
+    ),
+    
+    Sleep = ifelse(
+      rowSums(across(
+        c('Q3', 'insomnia', 'narcolepsy', 'Q230', 'Q5'),
+        ~ . == "Yes"
+      ), na.rm = TRUE) > 0, "Yes", "No"),
+                
+    sleep_symp = ifelse(
+      rowSums(Q1 == 1 & across(
+        c('Sleep_prob', "Q242_1", "Q242_2", "Q242_3", "Q242_4", "Q242_5", "Q244", "Q245"),
+        ~ . == "Yes"
+      ), na.rm = TRUE) > 0, "Yes", "No"),
+    sleep_symp = ifelse(
+      Q1 == 2, NA, sleep_symp
+    )
+  ) 
+
+dim(texts_demo)
+texts_demo %>%
+  group_by(Task) %>%
+  summarise(QC_table = list(table(QC))) %>%
+  unnest_wider(QC_table)
+
+cat("READ: ", texts_demo %>% filter(Task == "READ") %>% distinct(SubjectID) %>% nrow(), "\n")
+cat("PICT: ", texts_demo %>% filter(Task == "PICT") %>% distinct(SubjectID) %>% nrow(), "\n")
+cat("MONO: ", texts_demo %>% filter(Task == "MONO") %>% distinct(SubjectID) %>% nrow(), "\n")
+
+cont_vars <- c("Age", 'AgeofOnset', 'onset_yr', 'AgeofDiagnosis', 'diagnosis_yr')  
+cat_vars <- c('Sex2', "Ethnicity_collapse", 'Education_collapse', 'Language_multi', 
+              'Levo_bin', 'Smell_loss', 'Memory_prob', 'sleep_symp', 'Q1',
+              'cognition', 'mood', 'Sleep', 'Q3', 'chronic_pain')  
+
+summarize_cont_var <- function(data, var) {
+  data %>%
+    filter(!is.na(.data[[var]])) %>%  # remove NA categories
+    group_by(Task, QC) %>%
+    summarise(
+      mean = mean(.data[[var]], na.rm = TRUE),
+      sd = sd(.data[[var]], na.rm = TRUE),
+      median = median(.data[[var]], na.rm = TRUE),
+      q1 = quantile(.data[[var]], 0.25, na.rm = TRUE),
+      q3 = quantile(.data[[var]], 0.75, na.rm = TRUE),
+      .groups = "drop"
+    ) %>%
+    mutate(
+      Group = paste(Task, ifelse(QC == "yes", "Passed_QC", "Failed_QC"), sep = "_"),
+      Mean_SD = sprintf("%.2f ± %.2f", mean, sd),
+      Median_IQR = sprintf("%.2f [%.2f - %.2f]", median, q1, q3),
+      Mean_Label = paste0(var, " - Mean ± SD"),
+      Median_Label = paste0(var, " - Median [IQR]")
+    ) %>%
+    select(Group, Mean_Label, Mean_SD, Median_Label, Median_IQR) %>%
+    pivot_longer(
+      cols = c(Mean_SD, Median_IQR),
+      names_to = "StatType",
+      values_to = "Value"
+    ) %>%
+    mutate(
+      Label = ifelse(StatType == "Mean_SD", Mean_Label, Median_Label),
+    ) %>%
+    select(Label, Group, Value)
+}
+
+cont_summary <- map_dfr(cont_vars, ~summarize_cont_var(texts_demo, .x))
+
+
+summarize_cat_var <- function(data, var) {
+  data %>%
+    filter(!is.na(.data[[var]])) %>%  # remove NA categories
+    group_by(Task, QC, Category = .data[[var]]) %>%
+    summarise(n = n(), .groups = "drop") %>%
+    group_by(Task, QC) %>%
+    mutate(pct = n / sum(n) * 100) %>%
+    ungroup() %>%
+    mutate(
+      Group = paste(Task, ifelse(QC == "yes", "Passed_QC", "Failed_QC"), sep = "_"),
+      Label = paste0(var, " - ", Category),
+      Value = sprintf("%d (%.1f%%)", n, pct)
+    ) %>%
+    select(Label, Group, Value)
+}
+
+cat_summary <- map_dfr(cat_vars, ~summarize_cat_var(texts_demo, .x))
+
+
+full_summary <- bind_rows(cont_summary, cat_summary) %>%
+  pivot_wider(
+    names_from = Group,
+    values_from = Value
+  ) %>%
+  relocate(c('Label', 'READ_Passed_QC', 'READ_Failed_QC', 'PICT_Passed_QC', 'PICT_Failed_QC', 'MONO_Passed_QC', 'MONO_Failed_QC'))
+
+
+full_summary
+
+write.csv(full_summary, "Stats_res/APGS_May2025_Incompletion_bias.csv", row.names = FALSE)
+```
+
+## Selection bias
+
+```{r selection_bias}
+library(readr)
+library(dplyr)
+library(stringr)
+library(dplyr)
+
+APGS <- read_csv("~/Desktop/PhD/PhD Project/APGS cohort desciption/APGS_20250612/APGS_cln_data.csv", show_col_types = FALSE) %>%
+  mutate(STUDYCODE_ID = str_to_lower(STUDYCODE_ID))
+
+texts <- read_csv("APGS_text_data_TEST_Online_Aug2024_31May2025.csv", show_col_types = FALSE) %>%
+  mutate(SubjectID = str_to_lower(SubjectID))
+
+
+textID <- texts$SubjectID
+APGS <- APGS %>% 
+  mutate(
+    response = if_else(STUDYCODE_ID %in% textID, 'yes', 'no'),
+
+    diagnosis_yr = Age - AgeofDiagnosis,
+    onset_yr = Age - AgeofOnset,
+
+    Ethnicity_collapse = case_when(
+      Ethnicity %in% c("East Asian", "South Asian", "South East Asian", "Middle Eastern") ~ "Asian",
+      Ethnicity %in% c("Indigenous Australian/Torres Strait Islander", "Latin American", "Mixed", "Pacific Islander") ~ "Other",
+      Ethnicity == "African" ~ "African",
+      TRUE ~ Ethnicity
+    ),
+    Ethnicity_collapse = factor(Ethnicity_collapse, levels = c("European", "Asian", "Other", "African")),
+    
+    Education_collapse = case_when(
+      Education_cat %in% c("Postgraduate degree", "Bachelor’s degree", "Graduate diploma or certificate") ~ "University education",
+      Education_cat %in% c("Advanced Diploma or Diploma", "Certificate III/IV") ~ "Vocational education",
+      Education_cat %in% c("Senior secondary school", "Secondary school or less", "Never attended / kindergarten only") ~ "Senior secondary or less",
+      TRUE ~ Education_cat
+    ),
+    Education_collapse = factor(Education_collapse, levels = c("University education", "Vocational education", "Senior secondary or less")),    
+    mood = ifelse(Q6== "Yes"| anxiety== "Yes"| bipolar== "Yes", "Yes", "No"),
+    
+    cognition = ifelse(
+      rowSums(across(
+        c(frontotemporal_dementia, vascular_dementia, mci, pd_dementia,
+          dementia_related_to_pd_or_not_specified, alzheimer, dlb),
+        ~ . == "Yes"
+      ), na.rm = TRUE) > 0,
+      "Yes", "No"
+    ),
+    
+    Sleep = ifelse(
+      rowSums(across(
+        c('Q3', 'insomnia', 'narcolepsy', 'Q230', 'Q5'),
+        ~ . == "Yes"
+      ), na.rm = TRUE) > 0, "Yes", "No"),
+                
+    sleep_symp = ifelse(
+      rowSums(Q1 == 1 & across(
+        c('Sleep_prob', "Q242_1", "Q242_2", "Q242_3", "Q242_4", "Q242_5", "Q244", "Q245"),
+        ~ . == "Yes"
+      ), na.rm = TRUE) > 0, "Yes", "No"),
+    sleep_symp = ifelse(
+      Q1 == 2, NA, sleep_symp
+    )
+  ) 
+
+dim(APGS)
+table(APGS$response)
+
+cont_vars <- c("Age", 'AgeofOnset', 'onset_yr', 'AgeofDiagnosis', 'diagnosis_yr')  
+cat_vars <- c('Sex2', "Ethnicity_collapse", 'Education_collapse', 'Language_multi', 
+              'Levo_bin', 'Smell_loss', 'Memory_prob', 'sleep_symp', 'Q1',
+              'cognition', 'mood', 'Sleep', 'Q3', 'chronic_pain')  
+
+summarize_cont_var <- function(data, var) {
+  data %>%
+    filter(!is.na(.data[[var]])) %>%  # remove NA categories
+    group_by(response) %>%
+    summarise(
+      mean = mean(.data[[var]], na.rm = TRUE),
+      sd = sd(.data[[var]], na.rm = TRUE),
+      median = median(.data[[var]], na.rm = TRUE),
+      q1 = quantile(.data[[var]], 0.25, na.rm = TRUE),
+      q3 = quantile(.data[[var]], 0.75, na.rm = TRUE),
+      .groups = "drop"
+    ) %>%
+    mutate(
+      Group = response,
+      Mean_SD = sprintf("%.2f ± %.2f", mean, sd),
+      Median_IQR = sprintf("%.2f [%.2f - %.2f]", median, q1, q3),
+      Mean_Label = paste0(var, " - Mean ± SD"),
+      Median_Label = paste0(var, " - Median [IQR]")
+    ) %>%
+    select(Group, Mean_Label, Mean_SD, Median_Label, Median_IQR) %>%
+    pivot_longer(
+      cols = c(Mean_SD, Median_IQR),
+      names_to = "StatType",
+      values_to = "Value"
+    ) %>%
+    mutate(
+      Label = ifelse(StatType == "Mean_SD", Mean_Label, Median_Label)
+    ) %>%
+    select(Label, Group, Value)
+}
+
+cont_summary <- map_dfr(cont_vars, ~summarize_cont_var(APGS, .x))
+
+
+summarize_cat_var <- function(data, var) {
+  data %>%
+    filter(!is.na(.data[[var]])) %>%  # remove NA categories
+    group_by(response, Category = .data[[var]]) %>%
+    summarise(n = n(), .groups = "drop") %>%
+    group_by(response) %>%
+    mutate(pct = n / sum(n) * 100) %>%
+    ungroup() %>%
+    mutate(
+      Group = response,
+      Label = paste0(var, " - ", Category),
+      Value = sprintf("%d (%.1f%%)", n, pct)
+    ) %>%
+    select(Label, Group, Value)
+}
+
+cat_summary <- map_dfr(cat_vars, ~summarize_cat_var(APGS, .x))
+
+
+full_summary <- bind_rows(cont_summary, cat_summary) %>%
+  pivot_wider(
+    names_from = Group,
+    values_from = Value
+  )
+
+full_summary
+
+write.csv(full_summary, "Stats_res/APGS_May2025_selection_bias.csv", row.names = FALSE)
+```
+
