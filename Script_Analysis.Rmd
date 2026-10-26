@@ -103,15 +103,8 @@ text_demo <- text_demo %>% filter(QC == 'yes')
 ```
 
 
-
-       
-```{r Normality}
-cols <- names(text_demo)[c(7, 9:50, 55:57)]
-cols <- cols[!grepl("_count$", cols)]
-cols <- cols[!cols %in% c("vocab", "vocab_p", "n_tunits", "mlt", "clauses", "subor_clauses", "NOUN_PRON_ratio", "ADJ_ADV_ratio")]
-print(cols)
-length(cols)
-
+# Feature distribution
+```{r READ}
 y_vars <- c(
   "speech_rate", 'wer', "n_sentences", "avg_sent_len", "subor_clauses_p", 
   'word_n', "n_char", "mattr", "con_density",
@@ -119,7 +112,6 @@ y_vars <- c(
    "noun_mods_ratio", "verb_mods_ratio", 
   "ADJ_ratio", "ADV_ratio", "INTJ_ratio", "NUM_ratio"
 )
-
 
 for (col in y_vars) {
   sub <- subset(text_demo, Task == 'READ')
@@ -138,8 +130,9 @@ for (col in y_nnorm_read) {
     if (!is.numeric(x) || all(is.na(x))) next
     hist(log(x + 1e-2), xlab = col, main = col)
 }
+```
 
-
+```{r PICT}
 for (col in y_vars) {
   sub <- subset(text_demo, Task == 'PICT')
   x <- sub[[col]]
@@ -147,13 +140,13 @@ for (col in y_vars) {
   hist(x, xlab = col, main = col)
 }
 y_norm_pict <- c(
-  "speech_rate", "n_sentences", "mattr", "subor_clauses_p", "con_density", 
-  "NOUN_ratio", "PRON_ratio", "VERB_ratio", "AUX_ratio", 
-  "noun_mods_ratio", "verb_mods_ratio"
+  "speech_rate", "subor_clauses_p", "mattr", "PRON_ratio", "VERB_ratio", "noun_mods_ratio"
 )
 length(y_norm_pict)
 y_nnorm_pict <- c(
-  'word_n', "avg_sent_len", "n_char", 
+  'word_n', "n_sentences", "avg_sent_len", "n_char", 
+  "con_density", 
+  "NOUN_ratio", "AUX_ratio", "verb_mods_ratio", 
   "NOUN_to_PRON_ratio", "VERB_to_AUX_ratio", "ADJ_ratio", "ADV_ratio", "INTJ_ratio", "NUM_ratio"
 )
 length(y_nnorm_pict)
@@ -166,7 +159,9 @@ for (col in y_nnorm_pict) {
     if (!is.numeric(x) || all(is.na(x))) next
     hist(log(x + 1e-2), xlab = col, main = col)
 }
+```
 
+```{r MONO}
 for (col in y_vars) {
   sub <- subset(text_demo, Task == 'MONO')
   x <- sub[[col]]
@@ -174,13 +169,14 @@ for (col in y_vars) {
   hist(x, xlab = col, main = col)
 }
 y_norm_mono <- c(
-  "speech_rate", "n_char", "n_sentences", "mattr", "subor_clauses_p", "con_density", 
-  "NOUN_ratio", "PRON_ratio", "VERB_ratio", "AUX_ratio",  "ADJ_ratio", "ADV_ratio",
-  "noun_mods_ratio", "verb_mods_ratio"
+  "speech_rate", "subor_clauses_p", "mattr", "PRON_ratio", "verb_mods_ratio"
 )
 length(y_norm_mono)
 y_nnorm_mono <- c(
-  'word_n', "avg_sent_len", 
+  'word_n', "n_sentences", "avg_sent_len", 
+  "n_char", "con_density", 
+  "NOUN_ratio", "VERB_ratio", "AUX_ratio",  "ADJ_ratio", "ADV_ratio",
+  "noun_mods_ratio", 
   "NOUN_to_PRON_ratio", "VERB_to_AUX_ratio", "INTJ_ratio", "NUM_ratio"
 )
 length(y_nnorm_mono)
@@ -193,8 +189,10 @@ for (col in y_nnorm_mono) {
     if (!is.numeric(x) || all(is.na(x))) next
     hist(log(x + 1e-2), xlab = col, main = col)
 }
-
 ```
+
+      
+
 
 
 ## Baseline table
@@ -498,8 +496,6 @@ final_tab
 
 # ----- Main ----- 
 # Linear regression
-LR  =  ANOVA p adj / 6 
-
 ## pd
 ```{r}
 pd_covariates_list <- list(
@@ -511,7 +507,8 @@ pd_covariates_list <- list(
 response_vars <- y_vars
 
 run_lm_model <- function(response, covariates, data, cov_set_name, task) {
-  response_norm   <- paste0("y_norm_", tolower(task))
+#  response_norm   <- paste0("y_norm_", tolower(task))
+  response_norm <- get(paste0("y_norm_", tolower(task)))
 
   if (!response %in% names(data) || all(is.na(data[[response]]))) return(NULL)
   
@@ -613,15 +610,16 @@ write_xlsx(lm_pd, "APGS_pd_lm_Dec2025.xlsx")
 ## sex_pd
 ```{r}
 sex_pd_covariates_list <- list(
-  cov0 = c("sex_pd"),
-  cov1 = c("sex_pd", "Age_updated"),
+#  cov0 = c("sex_pd"),
+#  cov1 = c("sex_pd", "Age_updated"),
   cov2 = c("sex_pd", "Age_updated", "Education_collapse", "Language_multi")
 )
 
 response_vars <- y_vars
 
 run_model <- function(response, covariates, data, ref_level, cov_set_name) {
-  response_norm   <- paste0("y_norm_", tolower(task))
+#  response_norm   <- paste0("y_norm_", tolower(task))
+  response_norm <- get(paste0("y_norm_", tolower(task)))
 
   if (!response %in% colnames(data) || all(is.na(data[[response]]))) return(NULL)
 
@@ -672,7 +670,6 @@ for (task in task_levels) {
 }
 
 final_results <- bind_rows(all_model_results) %>% relocate(Task, response, covariate_set, ref_level) %>%  filter(!(response %in% c('word_n') & Task == "READ"))
-final_results
 
 pairs_of_interest <- c(
   "Female_PD-Female_Control", "Female_Control-Female_PD",
@@ -732,6 +729,7 @@ lm_sex_pd <- final_results %>%
     new_ref  = if_else(flip, term, ref_level),
     new_term = if_else(flip, ref_level, term),
     estimate = if_else(flip, -estimate, estimate),
+    statistic = if_else(flip, -statistic, statistic),
     ref_level = new_ref,
     term      = new_term,
 
@@ -759,14 +757,15 @@ lm_sex_pd %>%
 ## pd_stages pw
 ```{r}
 pd_sub_covariates_list <- list(
-  cov0 = c("pd_subgroup"),
-  cov1 = c("pd_subgroup", "Age_updated", "Sex2"),
+#  cov0 = c("pd_subgroup"),
+#  cov1 = c("pd_subgroup", "Age_updated", "Sex2"),
   cov2 = c("pd_subgroup", "Age_updated", "Sex2", "Education_collapse", "Language_multi")
 )
 
 run_lm_model_pw <- function(response, covariates, data, cov_set_name, task) {
   
-  response_norm <- paste0("y_norm_", tolower(task))
+#  response_norm   <- paste0("y_norm_", tolower(task))
+  response_norm <- get(paste0("y_norm_", tolower(task)))
   
   # Return NULL if response not in data or all NA
   if (!response %in% names(data) || all(is.na(data[[response]]))) return(NULL)
@@ -867,6 +866,9 @@ lm_pd_sub %>%
 
 write_xlsx(lm_pd_sub, "APGS_pd_sub_pw_lm_Dec2025.xlsx")
 ```
+
+
+
 
 
 # Logistic regression
@@ -1110,6 +1112,7 @@ final_multinom_sex_pd <- multinom_sex_pd %>%
       new_ref  = if_else(flip, term, ref_subgroup),
       new_term = if_else(flip, ref_subgroup, term),
       estimate = if_else(flip, -estimate, estimate),
+      statistic = if_else(flip, -statistic, statistic),
       OR = exp(estimate),
       ref_subgroup = new_ref,
       term      = new_term,
@@ -1139,8 +1142,8 @@ write_xlsx(final_multinom_sex_pd, "APGS_sex_pd_multinom_Dec2025.xlsx")
 ## pd_stages pw
 ```{r}
 pd_sub_covariates_list <- list(
-  cov0 = c("pd_subgroup"),
-  cov1 = c("pd_subgroup", "Age_updated", "Sex2"),
+#  cov0 = c("pd_subgroup"),
+#  cov1 = c("pd_subgroup", "Age_updated", "Sex2"),
   cov2 = c("pd_subgroup", "Age_updated", "Sex2", "Education_collapse", "Language_multi")
 )
 
@@ -1233,6 +1236,16 @@ final_multinom_pd_sub <- multinom_pd_sub %>%
       "≥5 years - 1-5 years"= "PD (≥5 yr) vs PD (1-5 yr)",
       "≥5 years - ≤1 year"  = "PD (≥5 yr) vs PD (≤1 yr)"
     ),
+    contrast = factor(
+      contrast,
+      levels = c(
+        "PD (≤1 yr) vs Control",
+        "PD (1-5 yr) vs Control",
+        "PD (≥5 yr) vs Control",
+        "PD (1-5 yr) vs PD (≤1 yr)",
+        "PD (≥5 yr) vs PD (≤1 yr)",
+        "PD (≥5 yr) vs PD (1-5 yr)"
+      )),
     
     across(c("adj.p.value", "FDR"), ~ round_mixed(., digits = 3)),
     across(where(is.numeric) & !c("adj.p.value", "FDR"), ~ round_mixed(., digits = 2))
@@ -1247,6 +1260,10 @@ final_multinom_pd_sub %>% filter(str_detect(covariate_set, "cov2"), Signif != 'n
 
 write_xlsx(final_multinom_pd_sub, "APGS_pd_sub_pw_multinom_Dec2025.xlsx")
 ```
+
+
+
+
 
 
 # Forest plot - overall & by sex
@@ -1761,69 +1778,121 @@ clinical_lm
 
 # Sentiment& comorbidity within PD
 ```{r}
-run_clinical_multinom <- function(data, task, extra_covariate, base_covariates, reference_level = "neutral") {
-  task_data <- data %>% filter(Task == task)
-  if (nrow(task_data) == 0 || all(is.na(task_data$sentiment))) return(tibble())
-  
-  task_data$sentiment <- factor(task_data$sentiment)
-  if (length(levels(task_data$sentiment)) < 2) return(tibble())
-  
-  if (reference_level %in% levels(task_data$sentiment)) {
-    task_data$sentiment <- relevel(task_data$sentiment, ref = reference_level)
-  }
-  
+library(logistf)
+
+text_demo %>%
+  filter(Q1 == "PD", Task != "READ") %>%
+  group_by(Task) %>%
+  count(sentiment, sleep_symp) %>%
+  tidyr::pivot_wider(
+    names_from = sentiment,
+    values_from = n,
+    values_fill = 0
+  )
+
+text_demo %>%
+  filter(Q1 == "PD", Task != "READ", !is.na(Levo_bin)) %>%
+  group_by(Task) %>%
+  count(sentiment, Levo_bin) %>%
+  tidyr::pivot_wider(
+    names_from = sentiment,
+    values_from = n,
+    values_fill = 0
+  )
+# Fit positive vs neutral and negative vs neutral
+run_clinical_firth <- function(
+    data, task, extra_covariate, base_covariates) {
+
   covariates <- c(extra_covariate, base_covariates)
-  formula_str <- paste("sentiment ~", paste(covariates, collapse = " + "))
-  
-  model <- nnet::multinom(as.formula(formula_str), data = task_data, trace = FALSE)
-  res <- broom::tidy(model)
-  
-  if (!"term" %in% names(res)) {
-    res <- res %>% rename(term = !!names(res)[2])
-  }
-  
-  res <- res %>%
-    mutate(
-      Task = task,
-      Clinical_factor = extra_covariate,
-      OR = exp(estimate)
-    ) %>%
-    rename(Outcome = y.level)
 
-  return(res)
-}
+  task_data <- data %>%
+    filter(
+      Q1 == "PD",
+      Task == task,
+      sentiment %in% c("negative", "neutral", "positive")
+    )
 
-clinical_multinom_all <- map_dfr(
-  names(clinical_covariates),    # loop over clinical covariates
-  function(clin_var) {
-    clin_label <- clinical_covariates[[clin_var]]
-    
-    map_dfr(
-      c("PICT", "MONO"),         # loop over tasks
-      function(task) {
-        run_clinical_multinom(
-          data = text_demo %>% filter(Q1 == 'PD'),
-          task = task,
-          extra_covariate = clin_var,
-          base_covariates = base_covariates,
-          reference_level = "neutral"
-        ) %>%
-        mutate(
-          Clinical_factor_label = clin_label,
-          Extra_covariate_label = label_map(clin_var)
+  if (nrow(task_data) == 0) return(tibble())
+
+  results <- map_dfr(c("positive", "negative"), function(category) {
+
+    # Retain only the two categories in this contrast
+    dat <- task_data %>%
+      filter(sentiment %in% c(category, "neutral")) %>%
+      mutate(outcome = as.integer(sentiment == category))
+
+    # Remove missing outcomes and predictors consistently
+    dat <- dat %>%
+      filter(if_all(all_of(c("outcome", covariates)),
+                    ~ !is.na(.)))
+
+    if (nrow(dat) == 0 || n_distinct(dat$outcome) < 2) {
+      return(tibble())
+    }
+
+    formula <- reformulate(covariates, response = "outcome")
+
+    fit <- tryCatch(
+      logistf::logistf(
+        formula = formula,
+        data = dat
+      ),
+      error = function(e) {
+        warning(
+          "Firth model failed for ", task, ", ",
+          extra_covariate, ", ", category, ": ",
+          conditionMessage(e)
         )
+        NULL
       }
     )
+
+    if (is.null(fit)) return(tibble())
+
+    ci <- confint(fit)
+    terms <- names(coef(fit))
+    estimates <- unname(coef(fit))
+    ses <- sqrt(diag(fit$var))
+
+    tibble(
+      Task = task,
+      Clinical_factor = extra_covariate,
+      Outcome = category,
+      term = terms,
+      estimate = estimates,
+      std.error = unname(ses),
+      statistic = estimates / unname(ses),
+      p.value = unname(fit$prob[terms]),
+      OR = exp(estimates),
+      CI_lower = exp(ci[terms, 1]),
+      CI_upper = exp(ci[terms, 2])
+    )
+  })
+
+  results
+}
+
+
+# Run both contrasts for every clinical covariate and task
+clinical_firth_all <- map_dfr(
+  names(clinical_covariates),
+  function(clin_var) {
+
+    map_dfr(c("PICT", "MONO"), function(task) {
+
+      run_clinical_firth(
+        data = text_demo,
+        task = task,
+        extra_covariate = clin_var,
+        base_covariates = base_covariates
+      ) %>%
+        mutate(
+          Clinical_factor_label = clinical_covariates[[clin_var]],
+          Extra_covariate_label = label_map(clin_var)
+        )
+    })
   }
 )
-
-clinical_multinom <- clinical_multinom_all %>% filter(term %in% sapply(names(clinical_covariates), label_map))
-clinical_multinom
-
-clinical_cmb <- rbind(
-  clinical_lm %>% dplyr::select(Task, Clinical_factor, Outcome, term, estimate, std.error, statistic, p.value), 
-  clinical_multinom %>% dplyr::select(Task, Clinical_factor, Outcome, term, estimate, std.error, statistic, p.value))
-
 
 compute_fdr <- function(results, clinical_covariates) {
   fdr <- results %>%
@@ -1848,17 +1917,39 @@ compute_fdr <- function(results, clinical_covariates) {
     )
 }
 
+# Retain coefficients for the clinical predictor itself
+clinical_firth <- clinical_firth_all %>%
+  filter(term %in% sapply(names(clinical_covariates), label_map)) 
+
+clinical_firth
+clinical_firth %>% filter(p.value < 0.05) 
+
+
+
+clinical_cmb <- rbind(
+  clinical_lm %>% dplyr::select(Task, Clinical_factor, Outcome, term, estimate, std.error, statistic, p.value), 
+  clinical_firth %>% dplyr::select(Task, Clinical_factor, Outcome, term, estimate, std.error, statistic, p.value))
+
 results_clinical_pd <- compute_fdr(clinical_cmb, clinical_covariates) %>%
   mutate(
     Outcome = recode(Outcome, !!!outcome_map),
     Outcome = factor(Outcome, levels = outcome_level),
     Task    = recode(Task, !!!task_map),
     Task    = factor(Task, levels = unname(task_map))
-  ) %>% select(-term)
+  ) %>% select(-term) %>%
+  select(Clinical_factor, everything()) %>%
+  mutate(
+    Task = factor(Task, levels = c("Reading", "Picture description", "Monologue"))
+  ) %>%
+  arrange(Clinical_factor, Task, Outcome) %>% 
+  select(Clinical_factor, Task, Outcome, estimate, std.error, FDR, Signif, everything())
 
 results_clinical_pd %>% filter(FDR < 0.05) 
 
-write_xlsx(results_clinical_pd, "APGS_pd_clinical_Dec2025.xlsx")
+results_clinical_pd %>%
+  mutate(
+    FDR = ifelse(FDR < 0.001, "<0.001", sprintf("%.3f", FDR))
+  ) %>% write_xlsx("APGS_pd_clinical_firth_Dec2025.xlsx")
 ```
 
 # Corr Matrix
@@ -2168,7 +2259,7 @@ DIS_read <- DIS %>%
   left_join(wer , by = "SubjectID") %>%
   left_join(speech_rate_READ , by = "SubjectID") %>%
   
-  left_join(text_demo %>% filter(Task == "READ") %>% dplyr::select(SubjectID, Age_updated, Sex2, Language_multi, Education_collapse), by = "SubjectID") %>%
+  left_join(text_demo %>% filter(Task == "READ") %>% dplyr::select(SubjectID, Q1, Age_updated, Sex2, Language_multi, Education_collapse), by = "SubjectID") %>%
   mutate(dis_bin = ifelse(dis %in% c("Fully agree", "Agree"), 1, 0))
 
 head(DIS_read, 10)
@@ -2187,7 +2278,7 @@ DIS_long <- DIS %>%
   left_join(subclauses_MONO , by = "SubjectID")%>%
   
   left_join(text_demo %>% filter(Task == "READ") %>% 
-              dplyr::select(SubjectID, Age_updated, Sex2, Language_multi, Education_collapse),
+              dplyr::select(SubjectID, Q1, Age_updated, Sex2, Language_multi, Education_collapse),
             by = "SubjectID") %>%
   mutate(dis_bin = ifelse(dis %in% c("Fully agree", "Agree"), 1, 0)) %>%
   pivot_longer(
@@ -2203,12 +2294,9 @@ head(DIS_long, 10)
 
 # Extract first PC - Composite quantity/lexical index
 
-#The quantity PCA included five features: total word count, number of T-units, mean length of T-units, vocabulary proportion, and content density. PC1 explained 48.5% of the variance, with strong positive loadings from word count and T-unit count, and moderate negative loadings from vocabulary proportion and content density. This component reflects a trade-off between speech output volume and lexical efficiency. The lexical PCA included 11 features related to word class usage (e.g., noun, pronoun, verb ratios) and modification (e.g., noun and verb modifiers). PC1 accounted for 40.0% of the variance and primarily distinguished between noun-dominant, lexically dense speech (negative scores) and pronoun-heavy, function-word dominant speech (positive scores). These PC1 scores were used as composite linguistic indices in regression models predicting self-perceived communication impact.
-
-
 get_model_DIS_read <- function(q) {
   model <- glm(
-    dis_bin ~ speech_rate_READ + wer + Age_updated + Sex2 + Language_multi+ Education_collapse,
+    dis_bin ~ speech_rate_READ + wer + Q1 + Age_updated + Sex2 + Language_multi+ Education_collapse,
     data = DIS_read %>% filter(TaskName == q),
     family = binomial
   )
@@ -2221,7 +2309,7 @@ get_model_DIS_read <- function(q) {
 
 get_model_DIS_long <- function(q, task) {
   model <- glm(
-    dis_bin ~ speech_rate + subclauses + quantity_PC1 + lexical_PC1 + Age_updated + Sex2 + Language_multi+ Education_collapse,
+    dis_bin ~ speech_rate + subclauses + quantity_PC1 + lexical_PC1 + Q1 + Age_updated + Sex2 + Language_multi+ Education_collapse,
     data = DIS_long %>% filter(TaskName == q, Task %in% task),
     family = binomial
   )
@@ -2236,10 +2324,11 @@ results_DIS_read <- map_dfr(paste0("Q", 1:6), get_model_DIS_read)
 results_DIS_pict <- map_dfr(paste0("Q", 1:6), task = "PICT", get_model_DIS_long)
 results_DIS_mono <- map_dfr(paste0("Q", 1:6), task = "MONO", get_model_DIS_long)
 
-combined_results <- bind_rows(results_DIS_read, results_DIS_pict, results_DIS_mono)
+combined_results <- bind_rows(results_DIS_read, results_DIS_pict, results_DIS_mono) %>%
+    filter(str_detect(term, 'wer|speech_rate|subclauses|PC1'))
 
 fdr <- combined_results %>%
-    group_by(TaskName) %>%
+    group_by(TaskName) %>% 
     mutate(
       FDR = p.adjust(p.value, method = "fdr"),
       Signif = case_when(
@@ -2252,12 +2341,9 @@ fdr <- combined_results %>%
     ungroup() %>%
     dplyr::select(TaskName, term, ModelType, FDR, Signif)
 
-combined_results <- combined_results %>%
+final_dis_results <- combined_results %>%
     left_join(fdr, by = c("TaskName", "term", "ModelType")) %>%
     mutate(
-      term = str_replace(term, 'Q1|_updated|Sex2|(|)', ''),
-      term = str_replace(term, 'Education_collapse', 'Education: '),
-      term = str_replace(term, 'Language_multiYes', 'Multilinguilism'),
       term = str_replace(term, 'speech_rate', 'Speaking rate'),
       term = str_replace(term, 'subclauses', 'Subordinate clause ratio'),
       term = str_replace(term, 'quantity_PC1', 'Speech quantity PC1'),
@@ -2267,11 +2353,11 @@ combined_results <- combined_results %>%
       across(c("p.value", "FDR"), ~ round_mixed(., digits = 3)),
       across(where(is.numeric) & !c("p.value", "FDR"), ~ round_mixed(., digits = 2))
     ) %>%
-    dplyr::select(TaskName, term, Task, everything()) %>% 
-  arrange(TaskName, desc(Task))
+    dplyr::select(TaskName, term, Task, estimate, std.error, statistic, FDR,	Signif, everything()) %>% 
+  arrange(TaskName, Task)
 
-combined_results
-write_xlsx(combined_results, "APGS_DIS_cor_Dec2025.xlsx")
+final_dis_results
+final_dis_results %>% write_xlsx("APGS_DIS_cor_Dec2025.xlsx")
 ```
 
 
@@ -2617,6 +2703,791 @@ View(full_summary)
 
 write_xlsx(full_summary, "APGS_selection_bias_Dec2025.xlsx")
 ```
+
+## Subset - Levo lm
+```{r}
+text_demo %>% filter((is.na(Levo_bin) | Levo_bin != "Yes")) %>% select(onset_yr) %>% summary()
+text_demo %>% filter((is.na(Levo_bin) | Levo_bin != "No")) %>% select(onset_yr) %>% summary()
+
+text_demo %>% filter((is.na(Levo_bin) | Levo_bin != "Yes")) %>% select(diagnosis_yr) %>% summary()
+text_demo %>% filter((is.na(Levo_bin) | Levo_bin != "No")) %>% select(diagnosis_yr) %>% summary()
+
+text_demo %>% filter(Levo_bin == "No") %>% select(onset_yr) %>% pull() %>% hist()
+text_demo %>% filter(Levo_bin == "No") %>% select(diagnosis_yr) %>% pull() %>% hist()
+
+pd_covariates_list <- list(
+  cov2 = c("Q1", "Age_updated", "Sex2", "Education_collapse", "Language_multi")
+)
+
+response_vars <- y_vars
+
+lm_model_results <- list()
+task_levels <- unique(text_demo$Task)
+
+for (task in task_levels) {
+  task_data <- text_demo %>% filter((is.na(Levo_bin) | Levo_bin != "Yes"), Task == task)
+    
+  if (nrow(task_data) == 0) next
+  
+  task_data$Q1 <- relevel(factor(task_data$Q1), ref = "Control")
+  
+  for (resp in response_vars) {
+    for (cov_set_name in names(pd_covariates_list)) {
+      covariates <- pd_covariates_list[[cov_set_name]]
+      result <- run_lm_model(resp, covariates, task_data, cov_set_name, task)
+      
+      if (!is.null(result)) {
+        result <- result %>% mutate(Task = task)
+        lm_model_results[[paste(task, resp, cov_set_name, sep = "_")]] <- result
+      }
+    }
+  }
+}
+
+# Combine results
+final_results <- bind_rows(lm_model_results) %>% 
+  relocate(Task, Outcome, covariate_set)  %>%
+  filter(!(Outcome %in% c('word_n') & Task == "READ"))
+
+fdr <- final_results %>%
+   group_by(covariate_set) %>%
+   filter(str_detect(term, "Q1")) %>%
+   mutate(FDR = p.adjust(p.value, method = "fdr"),
+          Signif = case_when(
+             FDR < 0.001 ~ "***",
+             FDR < 0.01  ~ "**",
+             FDR < 0.05  ~ "*",
+             TRUE ~ "ns")) %>%
+   ungroup() %>%
+   dplyr::select(c("Task", "Outcome", "covariate_set", "term", 'FDR', 'Signif'))
+
+round_mixed <- function(x, digits = 2) {
+  ifelse(
+    is.na(x),
+    NA,
+    ifelse(
+      abs(x) >= 10^-digits,
+      round(x, digits),
+      signif(x, 1)
+    )
+  )
+}
+
+lm_pd_levo_yes <- final_results %>%
+   left_join(fdr, by = c("Task", "Outcome", "covariate_set", "term")) %>%
+  mutate(
+    Outcome = recode(Outcome, !!!outcome_map),
+    Outcome = factor(Outcome, levels = outcome_level),
+    Task    = recode(Task, !!!task_map),
+    Task    = factor(Task, levels = unname(task_map)),
+    term = str_replace(term, 'Q1|_updated|Sex2|(|)', ''),
+    term = str_replace(term, 'Education_collapse', 'Education: '),
+    term = str_replace(term, 'Language_multiYes', 'Multilinguilism'),
+    
+    across(c("p.value", "FDR"), ~ round_mixed(., digits = 3)),
+    across(where(is.numeric) & !c("p.value", "FDR"), ~ round_mixed(., digits = 2))
+  ) %>% 
+  filter(term == "PD")
+
+lm_pd_levo_yes %>% 
+   filter(term == 'PD') 
+
+lm_pd_levo_yes %>% 
+   filter(Signif != 'ns') %>% 
+   distinct(Outcome, Task)
+
+
+write_xlsx(lm_pd_levo_yes, "APGS_pd_lm_Levo_no_Dec2025.xlsx")
+```
+
+## Subset - levo sentiment firth
+```{r}
+response_var <- "sentiment"
+ref_group <- "neutral"
+reference_levels <- "Control"
+task_levels <- c("PICT", "MONO")
+
+# Fit Firth logistic regression for one binary sentiment contrast
+run_firth_model <- function(response, covariates, data, ref_level,
+                            cov_set_name, task, ref_subgroup) {
+
+  map_dfr(setdiff(c("negative", "positive"), ref_level), function(category) {
+
+    dat <- data %>%
+      filter(.data[[response]] %in% c(category, ref_level)) %>%
+      mutate(outcome = as.integer(.data[[response]] == category)) %>%
+      select(outcome, all_of(covariates)) %>%
+      filter(if_all(everything(), ~ !is.na(.)))
+
+    if (nrow(dat) == 0 || n_distinct(dat$outcome) < 2) {
+      return(tibble())
+    }
+
+    fit <- logistf::logistf(
+      formula = reformulate(covariates, response = "outcome"),
+      data = dat,
+      pl = TRUE
+    )
+
+    ci <- confint(fit)
+    est <- coef(fit)
+    terms <- names(est)
+    se <- sqrt(diag(fit$var))
+    names(se) <- names(coef(fit))
+
+    tibble(
+      Task = task,
+      y.level = category,
+      covariate_set = cov_set_name,
+      ref_level = ref_level,
+      ref_subgroup = ref_subgroup,
+      term = terms,
+      estimate = unname(est),
+      std.error = unname(se[terms]),
+      statistic = unname(est / se[terms]),
+      p.value = unname(fit$prob[terms]),
+      OR = exp(unname(est)),
+      CI_lower = exp(ci[terms, 1]),
+      CI_upper = exp(ci[terms, 2]),
+      n = nrow(dat)
+    )
+  })
+}
+
+# Fit all tasks and covariate sets
+firth_results <- list()
+
+for (task in task_levels) {
+
+  task_data <- text_demo %>%
+    filter(
+      (is.na(Levo_bin) | Levo_bin != "Yes"),
+      Task == task
+    ) %>%
+    mutate(
+      Q1 = relevel(factor(Q1), ref = "Control"),
+      sentiment = as.character(sentiment)
+    )
+
+  if (nrow(task_data) == 0) next
+
+  if (!ref_group %in% task_data$sentiment) next
+
+  for (ref in reference_levels) {
+
+    for (cov_set_name in names(pd_covariates_list)) {
+
+      covariates <- pd_covariates_list[[cov_set_name]]
+
+      # Ensure the PD-Control predictor is included
+      if (!"Q1" %in% covariates) {
+        warning("Q1 not in covariate set: ", cov_set_name)
+        next
+      }
+
+      result <- run_firth_model(
+        response = response_var,
+        covariates = covariates,
+        data = task_data,
+        ref_level = ref_group,
+        cov_set_name = cov_set_name,
+        task = task,
+        ref_subgroup = ref
+      )
+
+      if (nrow(result) > 0) {
+        key <- paste(task, ref, cov_set_name, sep = "_")
+        firth_results[[key]] <- result
+      }
+    }
+  }
+}
+
+firth_pd <- bind_rows(firth_results) %>%
+  relocate(Task, y.level, covariate_set, ref_level, ref_subgroup, OR)
+
+# FDR correction for the PD-versus-Control coefficient only
+fdr <- firth_pd %>%
+  filter(str_detect(term, "^Q1")) %>%
+  group_by(covariate_set) %>%
+  mutate(
+    FDR = p.adjust(p.value, method = "fdr"),
+    Signif = case_when(
+      FDR < 0.001 ~ "***",
+      FDR < 0.01  ~ "**",
+      FDR < 0.05  ~ "*",
+      TRUE ~ "ns"
+    )
+  ) %>%
+  ungroup() %>%
+  select(Task, y.level, covariate_set, term, FDR, Signif)
+
+final_firth_pd <- firth_pd %>%
+  left_join(
+    fdr,
+    by = c("Task", "y.level", "covariate_set", "term")
+  ) %>%
+  mutate(
+    term = str_replace(term, "^Q1", ""),
+    term = str_replace(term, "_updated", ""),
+    term = str_replace(term, "Sex2", "Sex: "),
+    term = str_replace(term, "Education_collapse", "Education: "),
+    term = str_replace(term, "Language_multiYes", "Multilingualism: Yes")
+  ) %>%
+  filter(term == "PD") %>%
+  mutate(
+    across(c("p.value", "FDR"), ~ round_mixed(., digits = 3)),
+    across(
+      where(is.numeric) & !c("p.value", "FDR"),
+      ~ round_mixed(., digits = 2)
+    )
+  ) %>%
+  select(-ref_subgroup) %>%
+  arrange(desc(Task), y.level, covariate_set)
+
+final_firth_pd
+
+# Significant results
+final_firth_pd %>%
+  filter(!is.na(FDR), FDR < 0.05)
+
+# Export
+final_firth_pd %>% write_xlsx("APGS_pd_firth_Levo_no_Dec2025.xlsx")
+```
+
+
+
+## Forest plot - Subset - Levo
+```{r}
+read_excel("APGS_pd_lm_Dec2025.xlsx", col_names = T) %>%
+    filter(covariate_set == 'cov2', str_detect(term, "PD")) %>%
+    mutate(Comparison = 'PD vs Control') %>% 
+    dplyr::select(c(Task, Outcome, Comparison, estimate, std.error, p.value, FDR)) %>% left_join(
+      read_excel("APGS_pd_lm_Levo_no_Dec2025.xlsx", col_names = T) %>%
+        filter(covariate_set == 'cov2', str_detect(term, "PD")) %>%
+        mutate(Comparison = 'PD (no levodopa) vs controls') %>% 
+        dplyr::select(c(Task, Outcome, Comparison, estimate, std.error, p.value, FDR)),
+      by = c('Task', 'Outcome')
+    ) %>%
+  write_xlsx("APGS_pd_multinom_Levo_Dec2025.xlsx")
+
+
+group_level = c("PD vs Control", "PD (no levodopa) vs controls")
+
+p1 <- rbind(
+  read_excel("APGS_pd_lm_Dec2025.xlsx", col_names = T) %>%
+    filter(covariate_set == 'cov2', str_detect(term, "PD")) %>%
+    mutate(Comparison = 'PD vs Control') %>% 
+    dplyr::select(c(Task, Outcome, Comparison, estimate, std.error, FDR, Signif)),
+  
+  read_excel("APGS_pd_lm_Levo_no_Dec2025.xlsx", col_names = T) %>%
+    filter(covariate_set == 'cov2', str_detect(term, "PD")) %>%
+    mutate(Comparison = 'PD (no levodopa) vs controls') %>% 
+    dplyr::select(c(Task, Outcome, Comparison, estimate, std.error, FDR, Signif))
+) %>%
+  
+  mutate(
+    ci_low  = estimate - 1.96 * std.error,
+    ci_high = estimate + 1.96 * std.error,
+    Outcome = factor(Outcome, levels = rev(outcome_level)),
+    Task    = factor(Task, levels = unname(task_map)),
+    Comparison = factor(Comparison, levels = rev(group_level))
+  ) %>%
+  
+  ggplot(aes(x = estimate, y = Outcome, color = Comparison, shape = Comparison)) +
+  geom_point(size = 1.5, position = position_dodge(width = .5)) +
+  geom_errorbarh(aes(xmin = ci_low, xmax = ci_high), height = 0.2,
+    position = position_dodge(width = .5)) +
+  geom_vline(xintercept = 0, linetype = "dashed", color = "grey50") +
+  facet_wrap(~Task) +
+  theme_classic(base_size = 10) +
+  labs(
+    x = expression("Estimated effect (" * beta * ")"),
+    y = NULL,
+    color = ""
+  ) +
+  scale_color_manual(
+    values = c(
+      "PD vs Control" = "black",
+      "PD (no levodopa) vs controls"    = "#238B45"
+    ),
+  breaks = group_level
+  ) +
+scale_shape_manual(
+  values = c(
+    "PD vs Control"  = 15,  
+    "PD (no levodopa) vs controls"    = 16
+  )
+  ) + 
+  guides(shape = "none") +
+  theme(
+    panel.grid.major = element_line(color = "grey90", size = 0.25),  # major gridlines
+    panel.spacing = unit(2, "lines"),
+    legend.position = "right"
+  )
+
+
+
+# Forest plot - sentiment
+p2 <- rbind(
+  read_excel("APGS_pd_multinom_Dec2025.xlsx", col_names = T) %>% 
+    mutate(Comparison = 'PD vs Control', Outcome = y.level) %>%
+    filter(covariate_set == 'cov2', str_detect(term, "PD")) %>% 
+    dplyr::select(c(Task, Outcome, Comparison, estimate, std.error, FDR, Signif)),
+
+#  read_excel("APGS_pd_multinom_Levo_no_Dec2025.xlsx", col_names = T) %>% 
+  read_excel("APGS_pd_firth_Levo_no_Dec2025.xlsx", col_names = T) %>% 
+    mutate(Comparison = 'PD (no levodopa) vs controls', Outcome = y.level) %>%
+    filter(covariate_set == 'cov2', str_detect(term, "PD")) %>% 
+    dplyr::select(c(Task, Outcome, Comparison, estimate, std.error, FDR, Signif))
+)  %>%
+  
+  # add empty READ rows for both negative and positive outcomes
+  bind_rows(
+    tibble(
+      Task       = "READ",
+      Outcome    = c("negative", "positive"),
+      Comparison = NA_character_,
+      estimate   = NA_real_,
+      std.error  = NA_real_,
+      FDR        = NA_real_,
+      Signif     = NA_character_
+    )
+  ) %>%
+  
+  mutate(
+      ci_low  = exp(estimate - 1.96 * std.error),
+      ci_high = exp(estimate + 1.96 * std.error),
+      estimate = exp(estimate),
+      Outcome = recode(Outcome, !!!outcome_map),
+      Outcome = factor(Outcome, levels = rev(outcome_level)),
+      Task    = recode(Task, !!!task_map),
+      Task    = factor(Task, levels = unname(task_map)),
+      Comparison = factor(Comparison, levels = rev(group_level))
+    ) %>%
+  
+  ggplot(aes(x = estimate, y = Outcome, color = Comparison, shape = Comparison)) +
+  geom_point(size = 1.5, position = position_dodge(width = .5)) +
+  geom_errorbarh(aes(xmin = ci_low, xmax = ci_high), height = 0.2,
+    position = position_dodge(width = .5)) +
+  geom_vline(xintercept = 1, linetype = "dashed", color = "grey50") +
+  facet_wrap(~Task) +
+  theme_classic(base_size = 10) +
+  labs(
+    x = expression("Odds ratio"),
+    y = NULL
+  ) + 
+scale_color_manual(
+  values = c(
+      "PD vs Control" = "black",
+      "PD (no levodopa) vs controls"    = "#238B45"
+  )
+  ) +
+scale_shape_manual(
+  values = c(
+    "PD vs Control"  = 15,  
+    "PD (no levodopa) vs controls"    = 16
+  )
+  ) +
+  theme(
+    panel.grid.major = element_line(color = "grey90", size = 0.25),  # major gridlines
+    panel.spacing = unit(2, "lines"),
+    legend.position = "none"
+  )
+
+combined_plot <- p1 / p2 + plot_layout(heights = c(5, 0.7))   
+
+ggsave("Forestplot_pd_levo.png", combined_plot, width = 12, height = 10, dpi = 300)
+```
+
+## Subset - DBS
+```{r}
+text_demo %>% filter((is.na(Q201) | Q201 != "No")) %>% select(onset_yr) %>% summary()
+text_demo %>% filter((is.na(Q201) | Q201 != "Yes")) %>% select(onset_yr) %>% summary()
+
+text_demo %>% filter((is.na(Q201) | Q201 != "No")) %>% select(diagnosis_yr) %>% summary()
+text_demo %>% filter((is.na(Q201) | Q201 != "Yes")) %>% select(diagnosis_yr) %>% summary()
+
+text_demo %>%
+    filter(Q1 == "PD", Task != "READ", !is.na(Q201)) %>%
+    group_by(Task) %>%
+    count(sentiment, Q201) %>%
+    tidyr::pivot_wider(
+        names_from = sentiment,
+        values_from = n,
+        values_fill = 0
+    )
+
+pd_covariates_list <- list(
+  cov2 = c("Q1", "Age_updated", "Sex2", "Education_collapse", "Language_multi")
+)
+
+response_vars <- y_vars
+
+lm_model_results <- list()
+task_levels <- unique(text_demo$Task)
+
+for (task in task_levels) {
+  task_data <- text_demo %>% filter((is.na(Q201) | Q201 != "Yes"), Task == task)
+    
+  if (nrow(task_data) == 0) next
+  
+  task_data$Q1 <- relevel(factor(task_data$Q1), ref = "Control")
+  
+  for (resp in response_vars) {
+    for (cov_set_name in names(pd_covariates_list)) {
+      covariates <- pd_covariates_list[[cov_set_name]]
+      result <- run_lm_model(resp, covariates, task_data, cov_set_name, task)
+      
+      if (!is.null(result)) {
+        result <- result %>% mutate(Task = task)
+        lm_model_results[[paste(task, resp, cov_set_name, sep = "_")]] <- result
+      }
+    }
+  }
+}
+
+# Combine results
+final_results <- bind_rows(lm_model_results) %>% 
+  relocate(Task, Outcome, covariate_set)  %>%
+  filter(!(Outcome %in% c('word_n') & Task == "READ"))
+final_results
+
+fdr <- final_results %>%
+   group_by(covariate_set) %>%
+   filter(str_detect(term, "Q1")) %>%
+   mutate(FDR = p.adjust(p.value, method = "fdr"),
+          Signif = case_when(
+             FDR < 0.001 ~ "***",
+             FDR < 0.01  ~ "**",
+             FDR < 0.05  ~ "*",
+             TRUE ~ "ns")) %>%
+   ungroup() %>%
+   dplyr::select(c("Task", "Outcome", "covariate_set", "term", 'FDR', 'Signif'))
+
+round_mixed <- function(x, digits = 2) {
+  ifelse(
+    is.na(x),
+    NA,
+    ifelse(
+      abs(x) >= 10^-digits,
+      round(x, digits),
+      signif(x, 1)
+    )
+  )
+}
+
+lm_pd_dbs_no <- final_results %>%
+   left_join(fdr, by = c("Task", "Outcome", "covariate_set", "term")) %>%
+  mutate(
+    Outcome = recode(Outcome, !!!outcome_map),
+    Outcome = factor(Outcome, levels = outcome_level),
+    Task    = recode(Task, !!!task_map),
+    Task    = factor(Task, levels = unname(task_map)),
+    term = str_replace(term, 'Q1|_updated|Sex2|(|)', ''),
+    term = str_replace(term, 'Education_collapse', 'Education: '),
+    term = str_replace(term, 'Language_multiYes', 'Multilinguilism'),
+    
+    across(c("p.value", "FDR"), ~ round_mixed(., digits = 3)),
+    across(where(is.numeric) & !c("p.value", "FDR"), ~ round_mixed(., digits = 2))
+  ) %>% 
+  filter(term == "PD")
+
+
+sig_outcomes <- lm_pd_dbs_no %>% 
+   filter(Signif != 'ns') %>% 
+   distinct(Outcome, Task)
+sig_outcomes
+
+write_xlsx(lm_pd_dbs_no, "APGS_pd_lm_dbs_no_Dec2025.xlsx")
+```
+
+## Subset - DBS sentiment firth
+```{r}
+response_var <- "sentiment"
+ref_group <- "neutral"
+reference_levels <- "Control"
+task_levels <- c("PICT", "MONO")
+
+# Fit Firth logistic regression for one binary sentiment contrast
+run_firth_model <- function(response, covariates, data, ref_level,
+                            cov_set_name, task, ref_subgroup) {
+
+  map_dfr(setdiff(c("negative", "positive"), ref_level), function(category) {
+
+    dat <- data %>%
+      filter(.data[[response]] %in% c(category, ref_level)) %>%
+      mutate(outcome = as.integer(.data[[response]] == category)) %>%
+      select(outcome, all_of(covariates)) %>%
+      filter(if_all(everything(), ~ !is.na(.)))
+
+    if (nrow(dat) == 0 || n_distinct(dat$outcome) < 2) {
+      return(tibble())
+    }
+
+    fit <- logistf::logistf(
+      formula = reformulate(covariates, response = "outcome"),
+      data = dat,
+      pl = TRUE
+    )
+
+    ci <- confint(fit)
+    est <- coef(fit)
+    terms <- names(est)
+    se <- sqrt(diag(fit$var))
+    names(se) <- names(coef(fit))
+
+    tibble(
+      Task = task,
+      y.level = category,
+      covariate_set = cov_set_name,
+      ref_level = ref_level,
+      ref_subgroup = ref_subgroup,
+      term = terms,
+      estimate = unname(est),
+      std.error = unname(se[terms]),
+      statistic = unname(est / se[terms]),
+      p.value = unname(fit$prob[terms]),
+      OR = exp(unname(est)),
+      CI_lower = exp(ci[terms, 1]),
+      CI_upper = exp(ci[terms, 2]),
+      n = nrow(dat)
+    )
+  })
+}
+
+# Fit all tasks and covariate sets
+firth_results <- list()
+
+for (task in task_levels) {
+
+  task_data <- text_demo %>% filter((is.na(Q201) | Q201 != "Yes"), Task == task) %>%
+    mutate(
+      Q1 = relevel(factor(Q1), ref = "Control"),
+      sentiment = as.character(sentiment)
+    )
+
+  if (nrow(task_data) == 0) next
+
+  if (!ref_group %in% task_data$sentiment) next
+
+  for (ref in reference_levels) {
+
+    for (cov_set_name in names(pd_covariates_list)) {
+
+      covariates <- pd_covariates_list[[cov_set_name]]
+
+      # Ensure the PD-Control predictor is included
+      if (!"Q1" %in% covariates) {
+        warning("Q1 not in covariate set: ", cov_set_name)
+        next
+      }
+
+      result <- run_firth_model(
+        response = response_var,
+        covariates = covariates,
+        data = task_data,
+        ref_level = ref_group,
+        cov_set_name = cov_set_name,
+        task = task,
+        ref_subgroup = ref
+      )
+
+      if (nrow(result) > 0) {
+        key <- paste(task, ref, cov_set_name, sep = "_")
+        firth_results[[key]] <- result
+      }
+    }
+  }
+}
+
+firth_pd <- bind_rows(firth_results) %>%
+  relocate(Task, y.level, covariate_set, ref_level, ref_subgroup, OR)
+
+# FDR correction for the PD-versus-Control coefficient only
+fdr <- firth_pd %>%
+  filter(str_detect(term, "^Q1")) %>%
+  group_by(covariate_set) %>%
+  mutate(
+    FDR = p.adjust(p.value, method = "fdr"),
+    Signif = case_when(
+      FDR < 0.001 ~ "***",
+      FDR < 0.01  ~ "**",
+      FDR < 0.05  ~ "*",
+      TRUE ~ "ns"
+    )
+  ) %>%
+  ungroup() %>%
+  select(Task, y.level, covariate_set, term, FDR, Signif)
+
+final_firth_pd <- firth_pd %>%
+  left_join(
+    fdr,
+    by = c("Task", "y.level", "covariate_set", "term")
+  ) %>%
+  mutate(
+    term = str_replace(term, "^Q1", ""),
+    term = str_replace(term, "_updated", ""),
+    term = str_replace(term, "Sex2", "Sex: "),
+    term = str_replace(term, "Education_collapse", "Education: "),
+    term = str_replace(term, "Language_multiYes", "Multilingualism: Yes")
+  ) %>%
+  filter(term == "PD") %>%
+  mutate(
+    across(c("p.value", "FDR"), ~ round_mixed(., digits = 3)),
+    across(
+      where(is.numeric) & !c("p.value", "FDR"),
+      ~ round_mixed(., digits = 2)
+    )
+  ) %>%
+  select(-ref_subgroup) %>%
+  arrange(desc(Task), y.level, covariate_set)
+
+final_firth_pd
+
+# Significant results
+final_firth_pd %>%
+  filter(!is.na(FDR), FDR < 0.05)
+
+# Export
+final_firth_pd %>% write_xlsx("APGS_pd_firth_dbs_no_Dec2025.xlsx")
+```
+
+
+
+## Forest plot - Subset - DBS
+```{r}
+group_level = c("PD vs Control", "PD (DBS-naive) vs controls")
+
+p1 <- rbind(
+  read_excel("APGS_pd_lm_Dec2025.xlsx", col_names = T) %>%
+    filter(covariate_set == 'cov2', str_detect(term, "PD")) %>%
+    mutate(Comparison = 'PD vs Control') %>% 
+    dplyr::select(c(Task, Outcome, Comparison, estimate, std.error, FDR, Signif)),
+  
+  read_excel("APGS_pd_lm_dbs_no_Dec2025.xlsx", col_names = T) %>%
+    filter(covariate_set == 'cov2', str_detect(term, "PD")) %>%
+    mutate(Comparison = 'PD (DBS-naive) vs controls') %>% 
+    dplyr::select(c(Task, Outcome, Comparison, estimate, std.error, FDR, Signif))
+) %>%
+  
+  mutate(
+    ci_low  = estimate - 1.96 * std.error,
+    ci_high = estimate + 1.96 * std.error,
+    Outcome = factor(Outcome, levels = rev(outcome_level)),
+    Task    = factor(Task, levels = unname(task_map)),
+    Comparison = factor(Comparison, levels = rev(group_level))
+  ) %>%
+  
+  ggplot(aes(x = estimate, y = Outcome, color = Comparison, shape = Comparison)) +
+  geom_point(size = 1.5, position = position_dodge(width = .5)) +
+  geom_errorbarh(aes(xmin = ci_low, xmax = ci_high), height = 0.2,
+    position = position_dodge(width = .5)) +
+  geom_vline(xintercept = 0, linetype = "dashed", color = "grey50") +
+  facet_wrap(~Task) +
+  theme_classic(base_size = 10) +
+  labs(
+    x = expression("Estimated effect (" * beta * ")"),
+    y = NULL,
+    color = ""
+  ) +
+  scale_color_manual(
+    values = c(
+      "PD vs Control" = "black",
+      "PD (DBS-naive) vs controls"    = "#238B45"
+    ),
+  breaks = group_level
+  ) +
+scale_shape_manual(
+  values = c(
+    "PD vs Control"  = 15,  
+    "PD (DBS-naive) vs controls"    = 16
+  )
+  ) + 
+  guides(shape = "none") +
+  theme(
+    panel.grid.major = element_line(color = "grey90", size = 0.25),  # major gridlines
+    panel.spacing = unit(2, "lines"),
+    legend.position = "right"
+  )
+
+
+
+# Forest plot - sentiment
+p2 <- rbind(
+  read_excel("APGS_pd_multinom_Dec2025.xlsx", col_names = T) %>% 
+    mutate(Comparison = 'PD vs Control', Outcome = y.level) %>%
+    filter(covariate_set == 'cov2', str_detect(term, "PD")) %>% 
+    dplyr::select(c(Task, Outcome, Comparison, estimate, std.error, FDR, Signif)),
+
+#  read_excel("APGS_pd_dbs_no_multinom_Dec2025.xlsx", col_names = T) %>% 
+  read_excel("APGS_pd_firth_dbs_no_Dec2025.xlsx", col_names = T) %>% 
+    mutate(Comparison = 'PD (DBS-naive) vs controls', Outcome = y.level) %>%
+    filter(covariate_set == 'cov2', str_detect(term, "PD")) %>% 
+    dplyr::select(c(Task, Outcome, Comparison, estimate, std.error, FDR, Signif))
+)  %>%
+  
+  # add empty READ rows for both negative and positive outcomes
+  bind_rows(
+    tibble(
+      Task       = "READ",
+      Outcome    = c("negative", "positive"),
+      Comparison = NA_character_,
+      estimate   = NA_real_,
+      std.error  = NA_real_,
+      FDR        = NA_real_,
+      Signif     = NA_character_
+    )
+  ) %>%
+  
+  mutate(
+      ci_low  = exp(estimate - 1.96 * std.error),
+      ci_high = exp(estimate + 1.96 * std.error),
+      estimate = exp(estimate),
+      Outcome = recode(Outcome, !!!outcome_map),
+      Outcome = factor(Outcome, levels = rev(outcome_level)),
+      Task    = recode(Task, !!!task_map),
+      Task    = factor(Task, levels = unname(task_map)),
+      Comparison = factor(Comparison, levels = rev(group_level))
+    ) %>%
+  
+  ggplot(aes(x = estimate, y = Outcome, color = Comparison, shape = Comparison)) +
+  geom_point(size = 1.5, position = position_dodge(width = .5)) +
+  geom_errorbarh(aes(xmin = ci_low, xmax = ci_high), height = 0.2,
+    position = position_dodge(width = .5)) +
+  geom_vline(xintercept = 1, linetype = "dashed", color = "grey50") +
+  facet_wrap(~Task) +
+  theme_classic(base_size = 10) +
+  labs(
+    x = expression("Odds ratio"),
+    y = NULL
+  ) + 
+scale_color_manual(
+  values = c(
+      "PD vs Control" = "black",
+      "PD (DBS-naive) vs controls"    = "#238B45"
+  )
+  ) +
+scale_shape_manual(
+  values = c(
+    "PD vs Control"  = 15,  
+    "PD (DBS-naive) vs controls"    = 16
+  )
+  ) +
+  theme(
+    panel.grid.major = element_line(color = "grey90", size = 0.25),  # major gridlines
+    panel.spacing = unit(2, "lines"),
+    legend.position = "none"
+  )
+
+combined_plot <- p1 / p2 + plot_layout(heights = c(5, 0.7))   
+
+ggsave("Forestplot_pd_dbs.png", combined_plot, width = 12, height = 10, dpi = 300)
+```
+
+
+
+
 
 
 
